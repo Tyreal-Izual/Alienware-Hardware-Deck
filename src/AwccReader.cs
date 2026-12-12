@@ -169,6 +169,17 @@ namespace HardwareDeck
 
         void Reset(string message)
         {
+            ReleaseDevice();
+            Status = message;
+        }
+
+        public void Dispose()
+        {
+            ReleaseDevice();
+        }
+
+        void ReleaseDevice()
+        {
             if (queryTemplate != null)
                 queryTemplate.Dispose();
             queryTemplate = null;
@@ -178,7 +189,6 @@ namespace HardwareDeck
             if (device != null)
                 device.Dispose();
             device = null;
-            Status = message;
         }
 
         string Label(string id, string fallback)
@@ -206,7 +216,21 @@ namespace HardwareDeck
                 {
                     int id = fanIds[i];
                     string key = "awcc.fan." + id;
-                    readings.Add(new Reading { Id = key, Name = Label(key, "Fan " + (i + 1)), Kind = "fan", Value = Values.Range(Query(5, id), 0, 30000), Maximum = fanMaximums[id], Source = "AWCC WMI", FanSensorCode = fanSensorCodes[id], FanTemperatureSensorId = MatchFanTemperature(fanSensorCodes[id], temperatureIds), FanAssociationStatus = !fanSensorCodes[id].HasValue ? "query-unavailable" : MatchFanTemperature(fanSensorCodes[id], temperatureIds) != null ? "temperature-id-match" : "unmatched-code" });
+                    int? code = fanSensorCodes[id];
+                    string related = MatchFanTemperature(code, temperatureIds);
+                    readings.Add(new Reading
+                    {
+                        Id = key,
+                        Name = Label(key, "Fan " + (i + 1)),
+                        Kind = "fan",
+                        Value = Values.Range(Query(5, id), 0, 30000),
+                        Maximum = fanMaximums[id],
+                        Source = "AWCC WMI",
+                        FanSensorCode = code,
+                        FanTemperatureSensorId = related,
+                        FanAssociationStatus = !code.HasValue ? "query-unavailable" :
+                            related != null ? "temperature-id-match" : "unmatched-code"
+                    });
                 }
             }
             catch (Exception ex)
@@ -298,16 +322,6 @@ namespace HardwareDeck
             }
 
             return result;
-        }
-
-        public void Dispose()
-        {
-            if (queryTemplate != null)
-                queryTemplate.Dispose();
-            if (fanSensorTemplate != null)
-                fanSensorTemplate.Dispose();
-            if (device != null)
-                device.Dispose();
         }
     }
 }

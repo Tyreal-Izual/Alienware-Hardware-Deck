@@ -34,6 +34,7 @@ list of production files. Display tests use the actual built application assembl
 | --- | --- |
 | `Test.ps1` | Sensor contracts, window state, network rates, preset policy, readback, worker lifecycle |
 | `tests/Packaging.Tests.ps1` | First build, resource copying, launcher behavior, invalid worker requests |
+| `tests/Startup.Tests.ps1` | Startup task validation, launcher routing and cancellation with simulated tasks |
 | `tests/Gpu.Tests.ps1` | Child crashes/hangs, recovery, pipe validation, parent-exit cleanup, and bounded logs |
 | `tests/Display.Tests.ps1` | Actual WPF layout, power/OC states, stale data, and 1080p scaling |
 
@@ -63,6 +64,7 @@ administrator access. Diagnostics contain machine information and stay local by 
 | Sampling | [Collector.cs](src/Collector.cs): coordinates readers; [Snapshot.cs](src/Snapshot.cs): shared data and explicit snapshot serialization |
 | Sensors | [SystemReader.cs](src/SystemReader.cs), [CpuTelemetry.cs](src/CpuTelemetry.cs), [XtuVoltageReader.cs](src/XtuVoltageReader.cs), [NetworkReader.cs](src/NetworkReader.cs) |
 | GPU isolation | [NvidiaReader.cs](src/NvidiaReader.cs): nonblocking cache and recovery; [GpuProcess.cs](src/GpuProcess.cs): owned process/job; [GpuWorker.cs](src/GpuWorker.cs): pipe protocol; [NvmlReader.cs](src/NvmlReader.cs): child-only native getters |
+| Shared infrastructure | [ProcessJob.cs](src/ProcessJob.cs) creates separate Windows jobs for the GPU worker and temporary AWCC frontend. [XtuConnection.cs](src/XtuConnection.cs) manages independent read-only channels for CPU presets and voltage. |
 | Diagnostics | [DiagnosticLog.cs](src/DiagnosticLog.cs): bounded fault/recovery and managed-error logs |
 | Firmware | [AwccReader.cs](src/AwccReader.cs): WMI temperatures, fans, and guarded cooling writes; [ThermalModes.cs](src/ThermalModes.cs): discovered preset metadata |
 | Configuration | [SensorConfiguration.cs](src/SensorConfiguration.cs): sensor labels and CPU-temperature selection |
@@ -82,7 +84,10 @@ create additional windows, collectors, or control paths.
 **Monitoring:** `Collector.Sample` reads system, CPU, GPU, AWCC, and network data into a
 snapshot. It forces a fresh CPU-limit read when the cooling mode changes. The window
 updates on its dispatcher and retains 120 seconds of chart history in memory. A newer
-worker result takes precedence over an older sampling snapshot.
+worker result takes precedence over an older sampling snapshot. Invalid or future
+sample times disable preset changes. A backward clock correction starts a new history.
+Charts reuse their controls and rebuild axes only when the size or scale changes.
+Missing values break the trace until readings resume.
 
 **GPU sampling:** the same EXE's internal `--gpu-worker` entry reads NVML once per
 second and sends bounded JSON lines. It loads no view and changes no hardware settings.

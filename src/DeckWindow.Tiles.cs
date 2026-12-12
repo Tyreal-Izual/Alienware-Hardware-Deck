@@ -9,15 +9,49 @@ namespace HardwareDeck
 {
     public sealed partial class DeckWindow
     {
+        readonly Dictionary<string, SensorTile> fanTiles = new Dictionary<string, SensorTile>();
+        readonly Dictionary<string, SensorTile> temperatureTiles = new Dictionary<string, SensorTile>();
+
+        void UpdateSensorTiles(Snapshot value, GpuData gpu)
+        {
+            var temp = value.CpuTemperature;
+            Text("AwccState", value.AwccStatus);
+            Find<TextBlock>("AwccState").Foreground = Brush(value.Sensors.Count > 0 ? "#93A7B8" : "#E4B77A");
+            var fans = value.Sensors.Where(s => s.Kind == "fan").ToList();
+            Text("FanSummary", fans.Count(f => f.Value.HasValue) + " / " + fans.Count + " fan RPM channels available");
+            var fanKeys = fans.Select(f => f.Id).ToList();
+            fanKeys.Add("gpu.fan");
+            if (fans.Count == 0)
+                fanKeys.Add("awcc.unavailable");
+            ReconcileTiles(Find<UniformGrid>("FanPanel"), fanTiles, fanKeys, false);
+            foreach (var fan in fans)
+            {
+                var associated = value.Sensors.FirstOrDefault(s => s.Kind == "temperature" && s.Id == fan.FanTemperatureSensorId);
+                string relation = fan.FanSensorCode.HasValue ? "Firmware association code: " + fan.FanSensorCode : "Firmware association unavailable";
+                if (associated != null)
+                    relation += "\nRelated temperature: " + associated.Name + " · " + associated.Id;
+                relation += "\nThis does not identify the physical fan position.";
+                fanTiles[fan.Id].Update(fan.Name, Display(fan.Value, " RPM", "0"), fan.Id + "\n" + relation, fan.Value, fan.Maximum, "#50D7B2");
+            }
+
+            fanTiles["gpu.fan"].Update("GPU fan", Display(gpu.FanPercent, " %", "0"), "NVIDIA · Driver-reported percentage", gpu.FanPercent, 100, "#8EB8FF");
+            if (fans.Count == 0)
+                fanTiles["awcc.unavailable"].Update("Chassis fans", "—", "Waiting for AWCC fan RPM", null, null, "#E4B77A");
+            var extraTemperatures = value.Sensors.Where(s => s.Kind == "temperature" && (temp == null || s.Id != temp.Id)).ToList();
+            ReconcileTiles(Find<UniformGrid>("TemperaturePanel"), temperatureTiles, extraTemperatures.Select(s => s.Id).ToList(), true);
+            foreach (var extra in extraTemperatures)
+                temperatureTiles[extra.Id].Update(extra.Name, Display(extra.Value, " °C", "0"), extra.Id, null, null, "#DCE8F2");
+        }
+
         sealed class SensorTile
         {
             public readonly Border Surface;
             readonly TextBlock label, reading;
             readonly ProgressBar bar;
             readonly bool temperatureTile;
-            public SensorTile(bool compact)
+            public SensorTile(bool temperature, bool dense)
             {
-                temperatureTile = compact;
+                temperatureTile = temperature;
                 label = new TextBlock
                 {
                     Foreground = Brush("#9CAEBB"),
@@ -26,18 +60,15 @@ namespace HardwareDeck
                 };
                 reading = new TextBlock
                 {
-                    FontSize = compact ? 14 : 23,
                     FontWeight = FontWeights.Bold,
-                    Margin = new Thickness(0, compact ? 2 : 4, 0, 0),
                     TextTrimming = TextTrimming.CharacterEllipsis
                 };
                 bar = new ProgressBar
                 {
                     Maximum = 100,
                     Height = 3,
-                    Margin = new Thickness(0, 6, 0, 0),
                     Background = Brush("#253442"),
-                    Visibility = compact ? Visibility.Collapsed : Visibility.Hidden
+                    Visibility = temperature ? Visibility.Collapsed : Visibility.Hidden
                 };
                 var grid = new Grid();
                 grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -57,9 +88,9 @@ namespace HardwareDeck
                     Child = grid,
                     Margin = new Thickness(4, 0, 4, 0),
                     CornerRadius = new CornerRadius(7),
-                    Background = Brush(compact ? "#162631" : "#0D161F")
+                    Background = Brush(temperature ? "#162631" : "#0D161F")
                 };
-                SetDensity(false);
+                SetDensity(dense);
             }
 
             public void SetDensity(bool dense)
@@ -94,7 +125,7 @@ namespace HardwareDeck
             }
         }
 
-        void ReconcileTiles(UniformGrid panel, Dictionary<string, SensorTile> tiles, List<string> keys, bool compact)
+        void ReconcileTiles(UniformGrid panel, Dictionary<string, SensorTile> tiles, List<string> keys, bool temperature)
         {
             panel.Visibility = keys.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             if (panel.Children.Count == keys.Count && keys.Select((key, index) => tiles.ContainsKey(key) && ReferenceEquals(panel.Children[index], tiles[key].Surface)).All(s => s))
@@ -107,14 +138,13 @@ namespace HardwareDeck
                 SensorTile tile;
                 if (!tiles.TryGetValue(key, out tile))
                 {
-                    tiles[key] = tile = new SensorTile(compact);
-                    tile.SetDensity(compactLayout == true);
+                    tiles[key] = tile = new SensorTile(temperature, compactLayout == true);
                 }
 
                 panel.Children.Add(tile.Surface);
             }
 
-            panel.Rows = Math.Max(1, (int)Math.Ceiling(keys.Count / (compact ? 9.0 : 6.0)));
+            panel.Rows = Math.Max(1, (int)Math.Ceiling(keys.Count / (temperature ? 9.0 : 6.0)));
         }
     }
 }

@@ -32,6 +32,7 @@ Framework 引用和生产源码发现逻辑。直接位于 `src` 下的所有生
 | --- | --- |
 | `Test.ps1` | 传感器契约、窗口状态、网络速率、预设策略、读回、worker 生命周期 |
 | `tests/Packaging.Tests.ps1` | 首次构建、资源复制、启动器行为、无效 worker 请求 |
+| `tests/Startup.Tests.ps1` | 使用模拟任务检查启动任务校验、启动路径选择与取消处理 |
 | `tests/Gpu.Tests.ps1` | 子进程崩溃／卡住、恢复、管道校验、父进程退出清理及有界日志 |
 | `tests/Display.Tests.ps1` | 实际 WPF 布局、功耗／OC 状态、过期数据与 1080p 缩放 |
 
@@ -61,6 +62,7 @@ CI 执行相同命令，但没有 Alienware 硬件。实机验收见 [VERIFICATI
 | 采样 | [Collector.cs](src/Collector.cs)：协调各读取器；[Snapshot.cs](src/Snapshot.cs)：共享数据和显式快照序列化 |
 | 传感器 | [SystemReader.cs](src/SystemReader.cs)、[CpuTelemetry.cs](src/CpuTelemetry.cs)、[XtuVoltageReader.cs](src/XtuVoltageReader.cs)、[NetworkReader.cs](src/NetworkReader.cs) |
 | GPU 隔离 | [NvidiaReader.cs](src/NvidiaReader.cs)：非阻塞缓存与恢复；[GpuProcess.cs](src/GpuProcess.cs)：进程／Job 所有权；[GpuWorker.cs](src/GpuWorker.cs)：管道协议；[NvmlReader.cs](src/NvmlReader.cs)：仅在子进程使用的原生读取器 |
+| 共享基础设施 | [ProcessJob.cs](src/ProcessJob.cs) 为 GPU 子进程和临时 AWCC 前端分别创建 Windows Job。[XtuConnection.cs](src/XtuConnection.cs) 为 CPU 预设和电压维护独立的只读通道。 |
 | 诊断 | [DiagnosticLog.cs](src/DiagnosticLog.cs)：有大小限制的故障／恢复及托管异常日志 |
 | 固件 | [AwccReader.cs](src/AwccReader.cs)：WMI 温度、风扇与受保护的散热写入；[ThermalModes.cs](src/ThermalModes.cs)：发现的预设元数据 |
 | 配置 | [SensorConfiguration.cs](src/SensorConfiguration.cs)：传感器标签和 CPU 温度源选择 |
@@ -79,7 +81,9 @@ CI 执行相同命令，但没有 Alienware 硬件。实机验收见 [VERIFICATI
 **监控：**`Collector.Sample` 将系统、CPU、GPU、AWCC 和网络读数汇总为快照。
 散热模式变化时，会强制刷新 CPU 功耗上限读回。
 窗口在自身 dispatcher 上更新，曲线历史在内存中保留 120 秒。
-较新的 worker 结果优先于较旧的采样快照。
+较新的 worker 结果优先于较旧的采样快照。采样时间无效或晚于当前时间时，面板禁用预设切换。
+系统时间回拨后，面板重新记录历史。图表复用已有控件，仅在尺寸或刻度变化时重绘坐标轴。
+读数缺失时曲线断开，恢复后从新数据点开始绘制。
 
 **GPU 采样：**同一个 EXE 的内部 `--gpu-worker` 入口每秒读取 NVML，发送有长度限制的 JSON 行。
 它不加载界面，也不改变硬件设置。父进程先将子进程纳入随关闭清理的 Windows Job，

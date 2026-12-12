@@ -14,6 +14,62 @@ namespace HardwareDeck
         GpuData Read();
     }
 
+    // One reader per pipe. Keep bytes after a newline for the next frame and
+    // decode across partial UTF-8 sequences without waiting for a full buffer.
+    internal sealed class GpuLineReader
+    {
+        readonly Stream stream;
+        readonly int maximum;
+        readonly Decoder decoder = Encoding.UTF8.GetDecoder();
+        readonly byte[] bytes = new byte[1024];
+        readonly char[] chars = new char[Encoding.UTF8.GetMaxCharCount(1024)];
+        int offset, count;
+        bool first = true;
+
+        internal GpuLineReader(Stream stream, int maximum)
+        {
+            this.stream = stream;
+            this.maximum = maximum;
+        }
+
+        internal async Task<string> ReadLine()
+        {
+            var line = new StringBuilder();
+            while (true)
+            {
+                if (offset == count)
+                {
+                    int length = await stream.ReadAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+                    if (length == 0)
+                    {
+                        if (line.Length != 0 || decoder.GetCharCount(bytes, 0, 0, true) != 0)
+                            throw new InvalidDataException("GPU worker response was truncated");
+                        return null;
+                    }
+                    count = decoder.GetChars(bytes, 0, length, chars, 0);
+                    offset = 0;
+                    if (count == 0)
+                        continue;
+                    if (first && chars[0] == '\uFEFF')
+                        offset++;
+                    first = false;
+                }
+
+                int end = Array.IndexOf(chars, '\n', offset, count - offset);
+                int size = (end < 0 ? count : end) - offset;
+                if (line.Length + size > maximum)
+                    throw new InvalidDataException("GPU worker response exceeds its size limit");
+                line.Append(chars, offset, size);
+                offset += size;
+                if (end >= 0)
+                {
+                    offset++;
+                    return line.ToString().TrimEnd('\r');
+                }
+            }
+        }
+    }
+
     internal static class GpuWorker
     {
         internal const string Handshake = "HardwareDeck.Gpu/1";
@@ -21,24 +77,6 @@ namespace HardwareDeck
 
         [DllImport("kernel32.dll")]
         static extern uint SetErrorMode(uint mode);
-
-        internal static async Task<string> ReadLine(TextReader reader, int maximum)
-        {
-            var line = new StringBuilder();
-            var buffer = new char[1];
-            while (await reader.ReadAsync(buffer, 0, 1).ConfigureAwait(false) != 0)
-            {
-                char value = buffer[0];
-                if (value == '\n')
-                    return line.ToString().TrimEnd('\r');
-                if (line.Length >= maximum)
-                    throw new InvalidDataException("GPU worker response exceeds its size limit");
-                line.Append(value);
-            }
-            if (line.Length != 0)
-                throw new InvalidDataException("GPU worker response was truncated");
-            return null;
-        }
 
         internal static GpuData Parse(string line)
         {
@@ -73,20 +111,21 @@ namespace HardwareDeck
                 // Use the streams directly: Console.In's synchronized wrapper can
                 // block ReadAsync before the handshake timeout even starts.
                 // A winexe also has no console code page to change.
-                using (var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8))
+                using (var input = Console.OpenStandardInput())
                 using (var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true })
                 {
-                    var handshake = ReadLine(input, 64);
+                    var handshake = new GpuLineReader(input, 64).ReadLine();
                     if (!handshake.Wait(5000) || handshake.Result != Handshake)
                         return 2;
                     using (var reader = open())
                     {
+                        var serializer = new JavaScriptSerializer();
                         while (true)
                         {
                             GpuData data;
                             try { data = reader.Read(); }
                             catch (Exception error) { data = new GpuData { Error = error.Message }; }
-                            output.WriteLine(new JavaScriptSerializer().Serialize(data));
+                            output.WriteLine(serializer.Serialize(data));
                             if (!string.IsNullOrEmpty(data.Error))
                                 return 1;
                             Thread.Sleep(1000);

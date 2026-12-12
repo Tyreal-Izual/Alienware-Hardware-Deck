@@ -227,6 +227,9 @@ public static class PresetLifecycleTests
             tuning.Fail = false;
             tuning.Values = ValuesFor(false, 170);
             Check(reader.ReadForCooling(163).Level == 0 && opens == 2, "A new cooling mode requests fresh values after recovery");
+            now = now.AddMinutes(-5);
+            tuning.Values = ValuesFor(false, 180);
+            Check(reader.ReadForCooling(163).PowerLimitWatts == 180, "Clock rollback cannot pin a future CPU cache entry");
             tuning.Values = new List<XtuControlValue>
             {
                 null

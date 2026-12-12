@@ -53,8 +53,25 @@ namespace HardwareDeck
         public decimal? ShortPowerLimitWatts { get; set; }
         public CpuLimitReading Limits { get; set; }
 
+        // The dashboard only needs the classified result. Build the diagnostic
+        // string-keyed view of the 53 values only when a caller requests it.
+        internal Dictionary<uint, decimal> RawValues;
+        Dictionary<string, decimal> checkedValues;
         [ScriptIgnore]
-        public Dictionary<string, decimal> CheckedValues { get; set; }
+        public Dictionary<string, decimal> CheckedValues
+        {
+            get
+            {
+                if (checkedValues == null && RawValues != null)
+                    checkedValues = RawValues.ToDictionary(p => p.Key.ToString(CultureInfo.InvariantCulture), p => p.Value);
+                return checkedValues;
+            }
+            set
+            {
+                RawValues = null;
+                checkedValues = value;
+            }
+        }
     }
 
     internal sealed class OemCpuProfile
@@ -154,16 +171,14 @@ namespace HardwareDeck
             97,
             102
         }.Concat(Enumerable.Range(116, 8).Select(x => (uint)x)).Concat(Enumerable.Range(1500, 16).Select(x => (uint)x)).Concat(Enumerable.Range(4500, 16).Select(x => (uint)x)).ToArray();
-        ChannelFactory<IXtuPresetReadOnly> factory;
-        IXtuPresetReadOnly channel;
+        readonly XtuConnection<IXtuPresetReadOnly> connection;
         OemCpuProfile off, on, oc2;
         CpuPresetReading last;
-        readonly Func<IXtuPresetReadOnly> open;
         readonly Func<DateTime> utcNow;
         readonly bool administrator;
         bool disposed, hasCooling;
         int? lastCooling;
-        DateTime nextRead = DateTime.MinValue;
+        DateTime lastRead;
         static int revision;
         int observedRevision = -1;
         internal static void InvalidateAll()
@@ -171,38 +186,16 @@ namespace HardwareDeck
             Interlocked.Increment(ref revision);
         }
 
-        public CpuPresetReader()
-        {
-            open = Open;
-            utcNow = () => DateTime.UtcNow;
-            administrator = Collector.IsAdmin;
-        }
+        public CpuPresetReader() : this(null, () => DateTime.UtcNow, Collector.IsAdmin, null, null, null) { }
 
         internal CpuPresetReader(Func<IXtuPresetReadOnly> open, Func<DateTime> utcNow, bool administrator, OemCpuProfile off, OemCpuProfile on, OemCpuProfile oc2)
         {
-            this.open = open;
+            connection = new XtuConnection<IXtuPresetReadOnly>(open, 650, 8388608, 65536);
             this.utcNow = utcNow;
             this.administrator = administrator;
             this.off = off;
             this.on = on;
             this.oc2 = oc2;
-        }
-
-        IXtuPresetReadOnly Open()
-        {
-            var timeout = TimeSpan.FromMilliseconds(650);
-            var binding = new NetNamedPipeBinding(NetNamedPipeSecurityMode.Transport)
-            {
-                OpenTimeout = timeout,
-                SendTimeout = timeout,
-                ReceiveTimeout = timeout,
-                CloseTimeout = timeout,
-                MaxReceivedMessageSize = 8388608,
-                MaxBufferSize = 8388608
-            };
-            binding.ReaderQuotas.MaxArrayLength = 65536;
-            factory = new ChannelFactory<IXtuPresetReadOnly>(binding, new EndpointAddress("net.pipe://localhost/ExtremeTuningUtility/Tuning"));
-            return factory.CreateChannel();
         }
 
         internal CpuPresetReading ReadForCooling(int? cooling)
@@ -228,11 +221,13 @@ namespace HardwareDeck
                 observedRevision = currentRevision;
             }
 
-            if (!force && last != null && utcNow() < nextRead)
+            var now = utcNow();
+            double age = (now - lastRead).TotalSeconds;
+            if (!force && last != null && age >= 0 && age < (last.Readable ? 1 : 10))
                 return last;
             var result = new CpuPresetReading
             {
-                CapturedAt = utcNow().ToString("o")
+                CapturedAt = now.ToString("o")
             };
             try
             {
@@ -240,25 +235,28 @@ namespace HardwareDeck
                     throw new InvalidOperationException("Enable sensors to verify CPU presets");
                 if (off == null)
                     LoadProfiles();
-                if (channel == null)
-                    channel = open();
+                var channel = connection.Get();
                 channel.RefreshActiveValuesFromHardwareAccess();
                 var all = channel.GetAllControls();
-                if (all == null || all.Count == 0 || all.Any(c => c == null) || all.Select(c => c.Id).Distinct().Count() != all.Count)
+                if (all == null || all.Count == 0)
                     throw new InvalidOperationException("XTU returned an invalid control list");
-                var available = all.ToDictionary(c => c.Id);
-                var values = new Dictionary<uint, decimal>();
+                var available = new Dictionary<uint, XtuControlValue>(all.Count);
+                foreach (var control in all)
+                {
+                    if (control == null || available.ContainsKey(control.Id))
+                        throw new InvalidOperationException("XTU returned an invalid control list");
+                    available.Add(control.Id, control);
+                }
+                var values = new Dictionary<uint, decimal>(Controls.Length);
                 foreach (uint id in Controls)
                 {
                     XtuControlValue control;
                     if (!available.TryGetValue(id, out control))
                         throw new InvalidOperationException("Required CPU readback controls are unavailable");
-                    if (control == null || control.Id != id)
-                        throw new InvalidOperationException("XTU returned an invalid control identity");
                     values[id] = control.ActiveValue;
                 }
 
-                result.CheckedValues = values.ToDictionary(p => p.Key.ToString(CultureInfo.InvariantCulture), p => p.Value);
+                result.RawValues = values;
                 if (!ValidActiveValues(values))
                     throw new InvalidOperationException("XTU returned unavailable active settings");
                 result.PowerLimitWatts = values[48];
@@ -272,7 +270,6 @@ namespace HardwareDeck
                     : result.FirmwareStartup
                         ? "Firmware / Startup state · Matches the observed R16 startup CPU settings"
                         : "CPU targets do not match OEM Off, OC01 or OC02; select a main preset to reset them";
-                nextRead = utcNow().AddSeconds(1);
             }
             catch (Exception error)
             {
@@ -281,10 +278,10 @@ namespace HardwareDeck
                 result.FirmwareStartup = false;
                 result.Limits = null;
                 result.Detail = "CPU verification unavailable: " + error.Message;
-                Release();
-                nextRead = utcNow().AddSeconds(10);
+                connection.Reset();
             }
 
+            lastRead = utcNow();
             last = result;
             return result;
         }
@@ -310,21 +307,10 @@ namespace HardwareDeck
             return Controls.All(id => values.ContainsKey(id) && (id == 34 || id == 88 || values[id] > 0));
         }
 
-        void Release()
-        {
-            var connection = channel as ICommunicationObject;
-            if (connection != null)
-                connection.Abort();
-            channel = null;
-            if (factory != null)
-                factory.Abort();
-            factory = null;
-        }
-
         public void Dispose()
         {
             disposed = true;
-            Release();
+            connection.Reset();
         }
     }
 }

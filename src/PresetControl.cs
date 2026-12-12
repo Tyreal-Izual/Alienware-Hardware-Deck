@@ -170,7 +170,7 @@ namespace HardwareDeck
                     backend.ApplyAwcc(target.Cooling == PresetPolicy.Performance ? PresetPolicy.Balanced : target.Cooling);
                 }
 
-                var actual = WaitFor(backend, s => s.CpuReadable && s.Cpu == target.Cpu);
+                var actual = PresetReadback.WaitFor(backend, s => s.CpuReadable && s.Cpu == target.Cpu);
                 if (actual == null)
                     throw new InvalidOperationException("CPU target could not be verified");
                 if (actual.Cooling != target.Cooling)
@@ -180,7 +180,7 @@ namespace HardwareDeck
                     backend.ApplyCooling(target.Cooling);
                 }
 
-                actual = WaitFor(backend, target.Matches);
+                actual = PresetReadback.WaitFor(backend, target.Matches);
                 if (actual == null)
                     throw new InvalidOperationException("CPU or cooling readback did not settle at the requested target");
                 return new PresetResult
@@ -214,8 +214,11 @@ namespace HardwareDeck
                 };
             }
         }
+    }
 
-        static PresetState WaitFor(IPresetBackend backend, Func<PresetState, bool> matches)
+    internal static class PresetReadback
+    {
+        internal static PresetState WaitFor(IPresetBackend backend, Func<PresetState, bool> matches)
         {
             int stable = 0;
             for (int i = 0; i < 20; i++)

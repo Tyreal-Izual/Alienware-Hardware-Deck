@@ -8,10 +8,10 @@ namespace HardwareDeck
 {
     public sealed partial class DeckWindow
     {
-        void UpdateCpuLimits()
+        void UpdateCpuLimits(bool fresh)
         {
             var state = latest == null ? null : latest.Preset;
-            var limits = PresetFresh() && state.CpuReadable ? state.Limits : null;
+            var limits = fresh && state.CpuReadable ? state.Limits : null;
             bool groups = limits != null && limits.HasCoreGroups;
             SetLimitChoices("Icc", limits == null ? null : (decimal?)limits.IccMaxAmps, 307, 316, " A", false);
             SetLimitChoices("Favored", groups ? limits.UniformRatio(true) : null, 60, 61, "×", groups);
@@ -34,7 +34,7 @@ namespace HardwareDeck
             detail += groups
                 ? "\n★ = XTU IsFavoredCore flag. Both per-core and active-count limits constrain clocks."
                 : "\nFavored-core grouping unavailable; grouping is not inferred from higher ratios.";
-            if (!PresetFresh()) detail += "\nWaiting for fresh CPU readback.";
+            if (!fresh) detail += "\nWaiting for fresh CPU readback.";
             Find<FrameworkElement>("FavoredLimits").ToolTip = detail;
             Find<FrameworkElement>("OtherPLimits").ToolTip = detail;
 

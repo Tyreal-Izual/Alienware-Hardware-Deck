@@ -83,6 +83,14 @@ public static class PresetTests
 
     public static void Run()
     {
+        var settling = new Fake { State = State(161, 1) };
+        int reads = 0;
+        var verified = PresetReadback.WaitFor(settling, state => ++reads != 4);
+        Check(verified == settling.State && reads == 8, "A mismatch resets the four consecutive readback requirement");
+        reads = 0;
+        Check(PresetReadback.WaitFor(settling, state => ++reads > 20) == null && reads == 20,
+            "Verification stops after twenty unsuccessful reads");
+
         var firmware = State(160, null);
         firmware.FirmwareStartup = true;
         Check(firmware.LinkedPreset == null, "Firmware startup never claims a linked preset");

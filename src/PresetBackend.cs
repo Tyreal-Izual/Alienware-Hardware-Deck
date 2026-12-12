@@ -52,17 +52,10 @@ namespace HardwareDeck
                 // Entering Custom also applies its saved thermal policy. Reassert
                 // and verify P before saving the explicitly requested CPU OC2.
                 ApplyCooling(PresetPolicy.Performance);
-                int stable = 0;
-                for (int i = 0; i < 20; i++)
-                {
-                    var state = Read();
-                    stable = state.Cooling == PresetPolicy.Performance && state.CpuReadable && state.PowerVerified ? stable + 1 : 0;
-                    if (stable >= 4)
-                        return;
-                    Pause();
-                }
-
-                throw new InvalidOperationException("Performance cooling did not settle before OC02");
+                var verified = PresetReadback.WaitFor(this, state =>
+                    state.Cooling == PresetPolicy.Performance && state.CpuReadable && state.PowerVerified);
+                if (verified == null)
+                    throw new InvalidOperationException("Performance cooling did not settle before OC02");
             });
         }
 

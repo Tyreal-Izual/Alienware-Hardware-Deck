@@ -46,7 +46,7 @@ namespace HardwareDeck
         }
 
         IntPtr desktop;
-        IntPtr job;
+        ProcessJob job;
         bool hidden;
         Process frontend;
         IntPtr window;
@@ -324,11 +324,7 @@ namespace HardwareDeck
             if (!SetThreadDesktop(desktop))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot bind the AWCC worker desktop");
             hidden = true;
-            job = CreateJobObject(IntPtr.Zero, null);
-            var limits = new JobLimits();
-            limits.Basic.LimitFlags = 0x2000; // KILL_ON_JOB_CLOSE
-            if (job == IntPtr.Zero || !SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(typeof(JobLimits))))
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot isolate the temporary AWCC process lifetime");
+            job = new ProcessJob("Cannot isolate the temporary AWCC process lifetime");
             var start = new StartupInfo
             {
                 cb = Marshal.SizeOf(typeof(StartupInfo)),
@@ -349,8 +345,7 @@ namespace HardwareDeck
                     OwnedFrontend = frontend;
                 }
 
-                if (!AssignProcessToJobObject(job, info.hProcess))
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot track the temporary AWCC process");
+                job.Assign(info.hProcess, "Cannot track the temporary AWCC process");
                 ThrowIfStopping();
                 if (ResumeThread(info.hThread) == uint.MaxValue)
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot start the AWCC background frontend");
@@ -429,11 +424,8 @@ namespace HardwareDeck
             StopOwnedFrontend();
             if (frontend != null)
                 frontend.Dispose();
-            if (job != IntPtr.Zero)
-            {
-                CloseHandle(job);
-                job = IntPtr.Zero;
-            }
+            if (job != null)
+                job.Dispose();
 
             if (desktop != IntPtr.Zero)
             {
@@ -484,37 +476,6 @@ namespace HardwareDeck
             public int dwProcessId, dwThreadId;
         }
 
-        [StructLayout(LayoutKind.Sequential)]
-        struct BasicLimits
-        {
-            public long ProcessTime, JobTime;
-            public uint LimitFlags;
-            public UIntPtr MinWorking, MaxWorking;
-            public uint ActiveLimit;
-            public UIntPtr Affinity;
-            public uint Priority, Scheduling;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        struct IoCounters
-        {
-            public ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        struct JobLimits
-        {
-            public BasicLimits Basic;
-            public IoCounters Io;
-            public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
-        }
-
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        static extern IntPtr CreateJobObject(IntPtr security, string name);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        static extern bool SetInformationJobObject(IntPtr job, int info, ref JobLimits limits, int size);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern uint ResumeThread(IntPtr thread);
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]

@@ -152,8 +152,13 @@ public static class SensorTests
         voltage.Next = () => 1.125m;
         Check(reader.Read() == 1.125 && opens == 2, "Reconnect after the backoff and recover voltage sampling");
         Check(reader.Status == XtuVoltageReader.Source, "Recovery must clear the voltage error");
+        voltage.Next = () => 0m;
+        Check(reader.Read() == null, "Invalid voltage starts a retry interval");
+        now = now.AddMinutes(-5);
+        voltage.Next = () => 1.1m;
+        Check(reader.Read() == 1.1 && opens == 3, "Clock rollback cannot extend voltage retry indefinitely");
         reader.Dispose();
-        Check(reader.Read() == null && opens == 2, "Disposed voltage readers must not reconnect");
+        Check(reader.Read() == null && opens == 3, "Disposed voltage readers must not reconnect");
         foreach (var invalidVoltage in new[]
         {
             -1m,

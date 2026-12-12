@@ -2,6 +2,13 @@
 
 **English** | [简体中文](CHANGELOG.zh-CN.md)
 
+## Unreleased
+
+- Reuse chart controls across samples and redraw axes only when the plot size or scale changes.
+- Mark invalid or future sample times as stale and disable preset controls until fresh readback arrives.
+  After a backward clock correction, restart chart history and refresh cached CPU readings.
+- Read GPU worker output in blocks while retaining frame limits and recovery timeouts.
+
 ## 2026-11-17 — Isolated GPU monitoring
 
 - Move NVML into an owned background process with a five-second response deadline,

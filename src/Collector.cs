@@ -64,7 +64,6 @@ namespace HardwareDeck
             var result = new Snapshot
             {
                 SchemaVersion = 1,
-                CapturedAt = DateTime.UtcNow.ToString("o"),
                 CpuName = cpuName,
                 ComputerModel = computerModel,
                 Administrator = IsAdmin

@@ -15,46 +15,21 @@ namespace HardwareDeck
     public sealed class XtuVoltageReader : IDisposable
     {
         public const string Source = "Intel XTU · AWCC CPU voltage source";
-        readonly Func<IXtuVoltageReadOnly> open;
+        readonly XtuConnection<IXtuVoltageReadOnly> connection;
         readonly Func<DateTime> utcNow;
         readonly bool administrator;
-        ChannelFactory<IXtuVoltageReadOnly> factory;
-        IXtuVoltageReadOnly channel;
-        DateTime nextAttempt = DateTime.MinValue;
+        DateTime? lastFailure;
         bool disposed;
         public string Status { get; private set; }
 
-        public XtuVoltageReader()
-        {
-            open = Open;
-            utcNow = () => DateTime.UtcNow;
-            administrator = Collector.IsAdmin;
-            Status = "Waiting for the AWCC/Intel XTU voltage source";
-        }
+        public XtuVoltageReader() : this(null, () => DateTime.UtcNow, Collector.IsAdmin) { }
 
         internal XtuVoltageReader(Func<IXtuVoltageReadOnly> open, Func<DateTime> utcNow, bool administrator)
         {
-            this.open = open;
+            connection = new XtuConnection<IXtuVoltageReadOnly>(open, 750, 65536);
             this.utcNow = utcNow;
             this.administrator = administrator;
             Status = "Waiting for the AWCC/Intel XTU voltage source";
-        }
-
-        IXtuVoltageReadOnly Open()
-        {
-            var timeout = TimeSpan.FromMilliseconds(750);
-            var binding = new NetNamedPipeBinding(NetNamedPipeSecurityMode.Transport)
-            {
-                OpenTimeout = timeout,
-                SendTimeout = timeout,
-                ReceiveTimeout = timeout,
-                CloseTimeout = timeout,
-                MaxReceivedMessageSize = 65536
-            };
-            factory = new ChannelFactory<IXtuVoltageReadOnly>(binding, new EndpointAddress("net.pipe://localhost/ExtremeTuningUtility/Tuning"));
-            var result = factory.CreateChannel();
-            ((IClientChannel)result).OperationTimeout = timeout;
-            return result;
         }
 
         public double? Read()
@@ -67,15 +42,18 @@ namespace HardwareDeck
                 return null;
             }
 
-            if (channel == null && utcNow() < nextAttempt)
-                return null;
+            if (lastFailure.HasValue)
+            {
+                double elapsed = (utcNow() - lastFailure.Value).TotalSeconds;
+                if (elapsed >= 0 && elapsed < 60)
+                    return null;
+            }
             try
             {
-                if (channel == null)
-                    channel = open();
-                var value = Values.Range((double)channel.GetCoreVoltageValue(), 0.1, 2.5);
+                var value = Values.Range((double)connection.Get().GetCoreVoltageValue(), 0.1, 2.5);
                 if (value.HasValue)
                 {
+                    lastFailure = null;
                     Status = Source;
                     return value;
                 }
@@ -87,26 +65,15 @@ namespace HardwareDeck
                 Status = "AWCC/Intel XTU voltage unavailable (" + ex.GetType().Name + "); retrying in 60 s";
             }
 
-            Release();
-            nextAttempt = utcNow().AddSeconds(60);
+            connection.Reset();
+            lastFailure = utcNow();
             return null;
-        }
-
-        void Release()
-        {
-            var connection = channel as ICommunicationObject;
-            if (connection != null)
-                connection.Abort();
-            channel = null;
-            if (factory != null)
-                factory.Abort();
-            factory = null;
         }
 
         public void Dispose()
         {
             disposed = true;
-            Release();
+            connection.Reset();
         }
     }
 }

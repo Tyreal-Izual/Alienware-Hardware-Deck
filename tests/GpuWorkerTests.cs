@@ -148,14 +148,26 @@ public static class GpuWorkerTests
             try { GpuWorker.Parse(invalid); } catch { rejected = true; }
             Check(rejected, "Reject malformed/invalid frame: " + invalid);
         }
-        Check(GpuWorker.ReadLine(new StringReader("{}\r\n"), 8).Result == "{}", "Read a CRLF frame");
-        foreach (string input in new[] { "unterminated", new string('x', 17) + "\n" })
+        string split = new string('a', 1023) + "温度";
+        var inputBytes = Encoding.UTF8.GetBytes(split + "\r\n{}\nlast\n");
+        var lines = new GpuLineReader(new MemoryStream(inputBytes), split.Length + 1);
+        Check(lines.ReadLine().Result == split, "Decode a split UTF-8 character and a boundary-length CRLF frame");
+        Check(lines.ReadLine().Result == "{}" && lines.ReadLine().Result == "last" && lines.ReadLine().Result == null,
+            "Keep subsequent frames from the same pipe read and recognize clean EOF");
+        Check(new GpuLineReader(new MemoryStream(Encoding.UTF8.GetBytes("\uFEFF{}\n")), 2).ReadLine().Result == "{}",
+            "Allow the initial UTF-8 preamble without counting it as payload");
+        foreach (string input in new[] { "unterminated", new string('x', 17) + "\n", new string('x', 1025) })
         {
             bool rejected = false;
-            try { GpuWorker.ReadLine(new StringReader(input), 16).GetAwaiter().GetResult(); }
+            try { new GpuLineReader(new MemoryStream(Encoding.UTF8.GetBytes(input)), 16).ReadLine().GetAwaiter().GetResult(); }
             catch (InvalidDataException) { rejected = true; }
             Check(rejected, "Reject truncated or oversized pipe data");
         }
+        var incomplete = new GpuLineReader(new MemoryStream(new byte[] { 0xe6, 0xb8 }), 16);
+        bool truncated = false;
+        try { incomplete.ReadLine().GetAwaiter().GetResult(); }
+        catch (InvalidDataException) { truncated = true; }
+        Check(truncated, "A partial UTF-8 character at EOF is not a clean disconnect");
         Check(new[] { 1, 2, 3, 4, 5, 20 }.Select(n => NvidiaReader.RetryDelay(n, 5000))
             .SequenceEqual(new[] { 5000, 10000, 20000, 40000, 60000, 60000 }), "Backoff grows to a bounded 60 seconds");
     }

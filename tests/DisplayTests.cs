@@ -390,6 +390,64 @@ public static class DisplayTests
         Check(typeof(DeckWindow).GetField("samplingTask", Private).GetValue(deck) == null, "Fixture interaction never starts hardware collection");
     }
 
+    static void TestHistory(DeckWindow deck, Window window)
+    {
+        var gpu = (Canvas)window.FindName("GpuChart");
+        var download = (Canvas)window.FindName("DownloadChart");
+        var elements = gpu.Children.Cast<UIElement>().ToArray();
+        var units = (TextBlock)download.Children[0];
+        var trace = elements.OfType<System.Windows.Shapes.Path>().Single();
+        var marker = elements.OfType<System.Windows.Shapes.Ellipse>().Single();
+        var before = trace.Data;
+        var now = DateTime.UtcNow;
+        var sample = Fixture();
+        sample.CapturedAt = now.AddSeconds(130).ToString("o");
+        sample.Network.DownloadBytesPerSecond = 2e9;
+        Call(deck, "Update", sample);
+        Check(elements.SequenceEqual(gpu.Children.Cast<UIElement>()) && trace.Data != before,
+            "A normal refresh updates the trace without recreating chart controls");
+        Check(!ReferenceEquals(download.Children[0], units) && ((TextBlock)download.Children[0]).Text == "GB/s",
+            "Rescale only the axes whose range changed");
+        for (int i = 1; i <= 4; i++)
+        {
+            sample.CapturedAt = now.AddSeconds(130 + i).ToString("o");
+            sample.Gpu.Temperature = i == 2 ? (double?)null : 45;
+            Call(deck, "Update", sample);
+            if (i == 2)
+                Check(marker.Visibility == Visibility.Collapsed, "Missing GPU data hides the marker");
+        }
+        Check(marker.Visibility == Visibility.Visible && PathGeometry.CreateFromGeometry(trace.Data).Figures.Count == 2,
+            "Recovered GPU samples start a new segment after a gap");
+        Call(deck, "Update", Fixture());
+        Check(((TextBlock)download.Children[0]).Text == "MB/s",
+            "A backward clock correction discards peaks on the previous timeline");
+    }
+
+    static void TestSampleTime(DeckWindow deck, Window window)
+    {
+        var state = (TextBlock)window.FindName("LiveState");
+        var balanced = (Button)window.FindName("ModeBalanced");
+        var power = (TextBlock)window.FindName("CpuPower");
+        foreach (string timestamp in new[] { "invalid", DateTime.UtcNow.AddMinutes(2).ToString("o") })
+        {
+            var sample = Fixture();
+            sample.CapturedAt = timestamp;
+            Call(deck, "Update", sample);
+            Check(state.Text == "STALE DATA" && !balanced.IsEnabled && power.Text == "83.6 / — W",
+                "Invalid or future samples cannot claim live data or enable presets");
+        }
+        var future = Fixture();
+        future.Preset.CapturedAt = DateTime.UtcNow.AddMinutes(2).ToString("o");
+        Call(deck, "Update", future);
+        Check(state.Text == "LIVE" && !balanced.IsEnabled, "Future CPU timestamps cannot authorize a change");
+        var current = Fixture();
+        Call(deck, "Update", current);
+        Check(balanced.IsEnabled && power.Text == "83.6 / 180 W", "Fresh readback supersedes a future timestamp");
+        current.Preset.CapturedAt = DateTime.UtcNow.AddSeconds(-30).ToString("o");
+        Call(deck, "RefreshStatus", true);
+        Check(!balanced.IsEnabled && power.Text == "83.6 / — W", "Clock ticks still clear expired limits between samples");
+    }
+
     static void TestPowerLabels(DeckWindow deck, Window window)
     {
         var cpu = (TextBlock)window.FindName("CpuPower");
@@ -584,6 +642,8 @@ public static class DisplayTests
         TestCpuLimitStrip(deck, window);
         TestGpuRecovery(deck, window);
         TestPowerLabels(deck, window);
+        TestHistory(deck, window);
+        TestSampleTime(deck, window);
         sample.CapturedAt = DateTime.UtcNow.ToString("o");
         Call(deck, "Update", sample);
         var selector = (ComboBox)window.FindName("Interval");

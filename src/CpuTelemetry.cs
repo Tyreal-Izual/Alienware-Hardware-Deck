@@ -19,7 +19,6 @@ namespace HardwareDeck
     public sealed class CpuTelemetryReader : IDisposable
     {
         PerformanceCounter nominal, performance;
-        bool frequencyPrimed;
         ManagementObject powerSensor;
         ManagementObject voltageSensor;
         DateTime nextPowerProbe = DateTime.MinValue, nextVoltageProbe = DateTime.MinValue;
@@ -33,7 +32,6 @@ namespace HardwareDeck
                 nominal = new PerformanceCounter("Processor Information", "Processor Frequency", "_Total", true);
                 performance = new PerformanceCounter("Processor Information", "% Processor Performance", "_Total", true);
                 performance.NextValue();
-                frequencyPrimed = true;
             }
             catch
             {
@@ -118,9 +116,7 @@ namespace HardwareDeck
             {
                 "LibreHardwareMonitor",
                 "OpenHardwareMonitor"
-            }
-
-            )
+            })
             {
                 try
                 {
@@ -151,15 +147,13 @@ namespace HardwareDeck
             {
                 FrequencySource = "Estimated from Windows performance counters",
                 PowerSource = "Intel IPF · RAPL / CPU participant 0",
-                VoltageSource = "No live voltage source; nominal SMBIOS voltage is not used",
                 VoltageLabel = "Voltage"
             };
             if (nominal != null && performance != null)
             {
                 try
                 {
-                    if (frequencyPrimed)
-                        value.FrequencyGHz = Frequency(nominal.NextValue(), performance.NextValue());
+                    value.FrequencyGHz = Frequency(nominal.NextValue(), performance.NextValue());
                 }
                 catch
                 {

@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Controls;
@@ -8,15 +7,39 @@ namespace HardwareDeck
 {
     public sealed partial class DeckWindow
     {
-        bool PresetFresh()
+        void MergePreset(Snapshot incoming)
         {
-            DateTime captured;
-            return HasFreshSample() && latest.Preset != null && DateTime.TryParse(latest.Preset.CapturedAt, null, DateTimeStyles.RoundtripKind, out captured) && (DateTime.UtcNow - captured.ToUniversalTime()).TotalSeconds >= 0 && (DateTime.UtcNow - captured.ToUniversalTime()).TotalSeconds <= Math.Max(8, interval / 1000.0 * 3);
+            var previous = latest == null ? null : latest.Preset;
+            var next = incoming.Preset;
+            if (previous == null || next == null)
+                return;
+
+            // Preserve a newer worker result, but do not pin a future timestamp
+            // after the system clock moves backwards.
+            DateTime prior = CaptureTime(previous.CapturedAt);
+            DateTime current = CaptureTime(next.CapturedAt);
+            if (current != DateTime.MinValue && current < prior && prior <= DateTime.UtcNow)
+            {
+                incoming.Preset = previous;
+                return;
+            }
+            if (!modeBusy && (previous.Cpu != next.Cpu || previous.Cooling != next.Cooling ||
+                previous.FirmwareStartup != next.FirmwareStartup))
+                presetNotice = null;
+        }
+
+        bool PresetFresh(DateTime now)
+        {
+            if (latest.Preset == null)
+                return false;
+            double age = (now - CaptureTime(latest.Preset.CapturedAt)).TotalSeconds;
+            return age >= 0 && age <= Math.Max(8, 3 * interval / 1000.0);
         }
 
         void RequestPreset(PresetRequest request)
         {
-            if (modeBusy || !PresetFresh())
+            var now = DateTime.UtcNow;
+            if (modeBusy || !HasFreshSample(now) || !PresetFresh(now))
                 return;
             var state = latest.Preset;
             PresetTarget target;
@@ -37,7 +60,7 @@ namespace HardwareDeck
             pendingRequest = request;
             presetNotice = null;
             Text("ModeNotice", "Applying in background · Verifying CPU and cooling...");
-            UpdateModeButtons();
+            UpdateModeButtons(true);
             // Offscreen fixture/preview windows never launch a hardware worker.
             if (!window.IsVisible || !string.IsNullOrEmpty(preview))
                 return;
@@ -61,11 +84,10 @@ namespace HardwareDeck
             });
         }
 
-        void UpdateModeButtons()
+        void UpdateModeButtons(bool fresh)
         {
             var mode = latest == null ? null : latest.ThermalMode;
             var state = latest == null ? null : latest.Preset;
-            bool fresh = PresetFresh();
             bool enabled = fresh && state.CanChange && mode != null && mode.CanChange && !modeBusy;
             bool conflict = fresh && state.Cpu > 0 && state.Cooling != PresetPolicy.Performance;
             bool firmware = fresh && state.CpuReadable && !state.Cpu.HasValue && state.PowerVerified &&
@@ -117,9 +139,7 @@ namespace HardwareDeck
             }
 
             Text("ModeNotice", result.Message);
-            UpdateModeButtons();
-            UpdateCpuPower();
-            UpdateCpuLimits();
+            UpdateStatus();
         }
     }
 }

@@ -8,7 +8,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -27,7 +26,6 @@ namespace HardwareDeck
         bool previewSaved;
         readonly CancellationTokenSource cancellation = new CancellationTokenSource();
         Task samplingTask;
-        readonly List<HistoryPoint> history = new List<HistoryPoint>();
         DateTime lastUpdate = DateTime.MinValue;
         Snapshot latest;
         volatile int interval = 1000;
@@ -35,13 +33,13 @@ namespace HardwareDeck
         PresetRequest pendingRequest;
         string presetNotice;
         bool modeBusy;
+        bool? displayedPresetFresh;
         string collectionError;
         bool? compactLayout;
         readonly DispatcherTimer clock = new DispatcherTimer();
         readonly Dictionary<string, object> controls = new Dictionary<string, object>();
         static readonly Dictionary<string, Brush> brushes = new Dictionary<string, Brush>();
-        readonly Dictionary<string, SensorTile> fanTiles = new Dictionary<string, SensorTile>();
-        readonly Dictionary<string, SensorTile> temperatureTiles = new Dictionary<string, SensorTile>();
+
         T Find<T>(string name)
             where T : class
         {
@@ -125,18 +123,14 @@ namespace HardwareDeck
                 clock.Stop();
                 Find<Grid>("Dashboard").LayoutUpdated -= FitHistoryHeight;
                 if (samplingTask == null)
-                    ReleaseSamplingResources();
+                    cancellation.Dispose();
                 else
-                    samplingTask.ContinueWith(t => ReleaseSamplingResources(), TaskScheduler.Default);
+                    samplingTask.ContinueWith(t => cancellation.Dispose(), TaskScheduler.Default);
             };
-            Find<Canvas>("CpuChart").SizeChanged += (s, e) => DrawCharts();
-            Find<Canvas>("GpuChart").SizeChanged += (s, e) => DrawCharts();
-            Find<Canvas>("DownloadChart").SizeChanged += (s, e) => DrawCharts();
-            Find<Canvas>("UploadChart").SizeChanged += (s, e) => DrawCharts();
-            Find<Canvas>("CpuChart").MouseMove += (s, e) => InspectChart(Find<Canvas>("CpuChart"), true, e);
-            Find<Canvas>("GpuChart").MouseMove += (s, e) => InspectChart(Find<Canvas>("GpuChart"), false, e);
-            Find<Canvas>("DownloadChart").MouseMove += (s, e) => InspectChart(Find<Canvas>("DownloadChart"), true, e, true);
-            Find<Canvas>("UploadChart").MouseMove += (s, e) => InspectChart(Find<Canvas>("UploadChart"), false, e, true);
+            RegisterChart("CpuChart", p => p.Cpu, "#50D7B2");
+            RegisterChart("GpuChart", p => p.Gpu, "#8EB8FF");
+            RegisterChart("DownloadChart", p => p.Download, "#8EB8FF", true);
+            RegisterChart("UploadChart", p => p.Upload, "#50D7B2", true);
             if (Collector.IsAdmin)
             {
                 Find<Button>("AdminButton").Content = "Sensors enabled";
@@ -148,7 +142,7 @@ namespace HardwareDeck
             clock.Tick += (s, e) =>
             {
                 Text("Clock", DateTime.Now.ToString("HH:mm:ss") + (window.Topmost ? "  ·  Pinned" : ""));
-                UpdateStatus();
+                RefreshStatus(true);
             };
             window.Loaded += (s, e) =>
             {
@@ -165,15 +159,18 @@ namespace HardwareDeck
             new Application().Run(window);
         }
 
-        void ReleaseSamplingResources()
+        static DateTime CaptureTime(string timestamp)
         {
-            cancellation.Dispose();
+            DateTime captured;
+            return DateTime.TryParse(timestamp, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out captured)
+                ? captured : DateTime.MinValue;
         }
 
-        bool HasFreshSample()
+        bool HasFreshSample(DateTime now)
         {
-            double age = (DateTime.UtcNow - lastUpdate).TotalSeconds;
-            return latest != null && collectionError == null && age >= 0 && age <= Math.Max(5, interval / 1000.0 * 3);
+            double age = (now - lastUpdate).TotalSeconds;
+            return latest != null && collectionError == null && age >= 0 && age <= Math.Max(5, 3 * interval / 1000.0);
         }
 
         void PostIfOpen(Action action)
@@ -212,18 +209,14 @@ namespace HardwareDeck
                 "GpuHistoryCard",
                 "DownloadHistoryCard",
                 "UploadHistoryCard"
-            }
-
-            )
+            })
                 Find<Border>(name).Padding = new Thickness(compact ? 14 : 18, compact ? 8 : 14, compact ? 14 : 18, compact ? 8 : 14);
             Find<Border>("CoolingCard").Padding = new Thickness(14, compact ? 8 : 12, 14, compact ? 8 : 12);
             foreach (var name in new[]
             {
                 "CpuName",
                 "GpuName"
-            }
-
-            )
+            })
                 Find<TextBlock>(name).Margin = new Thickness(0, compact ? 3 : 5, 0, compact ? 6 : 10);
             foreach (var name in new[]
             {
@@ -231,25 +224,19 @@ namespace HardwareDeck
                 "CpuTemp",
                 "GpuLoad",
                 "GpuTemp"
-            }
-
-            )
+            })
                 Find<TextBlock>(name).FontSize = compact ? 44 : 48;
             foreach (var name in new[]
             {
                 "CpuHint",
                 "GpuHint"
-            }
-
-            )
+            })
                 Find<TextBlock>(name).Margin = new Thickness(0, compact ? 5 : 10, 0, 0);
             foreach (var name in new[]
             {
                 "CpuBar",
                 "GpuBar"
-            }
-
-            )
+            })
                 Find<ProgressBar>(name).Margin = new Thickness(0, compact ? 5 : 8, 0, compact ? 8 : 12);
             foreach (var tile in fanTiles.Values.Concat(temperatureTiles.Values))
                 tile.SetDensity(compact);
@@ -258,7 +245,8 @@ namespace HardwareDeck
         void FitHistoryHeight(object sender, EventArgs e)
         {
             var dashboard = Find<Grid>("Dashboard");
-            double occupied = dashboard.RowDefinitions.Take(3).Sum(row => row.ActualHeight);
+            var rows = dashboard.RowDefinitions;
+            double occupied = rows[0].ActualHeight + rows[1].ActualHeight + rows[2].ActualHeight;
             if (occupied <= 0)
                 return;
             double available = Find<ScrollViewer>("Viewport").ActualHeight - dashboard.Margin.Top - dashboard.Margin.Bottom - occupied - 12;
@@ -285,11 +273,11 @@ namespace HardwareDeck
             return Display(current, "", currentFormat) + " / " + Display(limit, "", "0.##") + " W";
         }
 
-        void UpdateCpuPower()
+        void UpdateCpuPower(bool fresh)
         {
             var cpu = latest == null ? null : latest.Cpu;
             var preset = latest == null ? null : latest.Preset;
-            bool readable = PresetFresh() && preset.CpuReadable;
+            bool readable = fresh && preset.CpuReadable;
             double? limit = readable && preset.PowerLimitWatts > 0 ? (double?)preset.PowerLimitWatts.Value : null;
             Text("CpuPower", PowerDisplay(cpu == null ? null : cpu.PowerWatts, limit, "0.0"));
             Find<TextBlock>("CpuPower").ToolTip = (cpu == null ? "CPU package power" : cpu.PowerSource) + "\nLimit: current sustained package power limit (PL1), read from Intel XTU" + (readable && preset.ShortPowerLimitWatts > 0 ? "\nShort boost limit (PL2): " + preset.ShortPowerLimitWatts.Value.ToString("0.##", CultureInfo.InvariantCulture) + " W" : "") + (limit.HasValue ? "" : "\nLimit unavailable: waiting for fresh CPU readback");
@@ -297,9 +285,22 @@ namespace HardwareDeck
 
         void UpdateStatus()
         {
-            UpdateModeButtons();
-            UpdateCpuPower();
-            UpdateCpuLimits();
+            RefreshStatus(false);
+        }
+
+        void RefreshStatus(bool clockTick)
+        {
+            var now = DateTime.UtcNow;
+            bool live = HasFreshSample(now);
+            bool fresh = live && PresetFresh(now);
+            // Clock ticks only need to update readback controls at an expiry boundary.
+            if (!clockTick || displayedPresetFresh != fresh)
+            {
+                displayedPresetFresh = fresh;
+                UpdateModeButtons(fresh);
+                UpdateCpuPower(fresh);
+                UpdateCpuLimits(fresh);
+            }
             if (collectionError != null)
             {
                 Text("LiveState", "COLLECTION STOPPED");
@@ -311,12 +312,17 @@ namespace HardwareDeck
 
             if (latest == null)
                 return;
-            double age = (DateTime.UtcNow - lastUpdate).TotalSeconds;
-            bool stale = age > Math.Max(5, interval / 1000.0 * 3);
-            Text("LiveState", stale ? "STALE DATA" : "LIVE");
-            Find<Ellipse>("LiveDot").Fill = Brush(stale ? "#E4B77A" : "#50D7B2");
-            Find<TextBlock>("LiveState").Foreground = Brush(stale ? "#E4B77A" : "#50D7B2");
-            Text("Footer", stale ? "Last sample " + (int)age + " s ago · Waiting for sensors" : interval / 1000 + " s refresh · " + latest.SampleMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms sample · Local only");
+            double age = (now - lastUpdate).TotalSeconds;
+            var color = Brush(live ? "#50D7B2" : "#E4B77A");
+            Text("LiveState", live ? "LIVE" : "STALE DATA");
+            Find<Ellipse>("LiveDot").Fill = color;
+            Find<TextBlock>("LiveState").Foreground = color;
+            if (live)
+                Text("Footer", interval / 1000 + " s refresh · " + latest.SampleMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms sample · Local only");
+            else if (age < 0 || lastUpdate == DateTime.MinValue)
+                Text("Footer", "Invalid sample time · Waiting for sensors");
+            else
+                Text("Footer", "Last sample " + Math.Floor(age).ToString("0", CultureInfo.InvariantCulture) + " s ago · Waiting for sensors");
         }
 
         void CollectLoop()
@@ -351,20 +357,24 @@ namespace HardwareDeck
 
         void Update(Snapshot value)
         {
-            DateTime previousPresetTime, incomingPresetTime;
-            if (latest != null && latest.Preset != null && value.Preset != null && DateTime.TryParse(latest.Preset.CapturedAt, null, DateTimeStyles.RoundtripKind, out previousPresetTime) && DateTime.TryParse(value.Preset.CapturedAt, null, DateTimeStyles.RoundtripKind, out incomingPresetTime) && incomingPresetTime < previousPresetTime)
-                value.Preset = latest.Preset;
-            if (!modeBusy && latest != null && latest.Preset != null && value.Preset != null &&
-                (latest.Preset.Cpu != value.Preset.Cpu || latest.Preset.Cooling != value.Preset.Cooling ||
-                 latest.Preset.FirmwareStartup != value.Preset.FirmwareStartup))
-                presetNotice = null;
+            MergePreset(value);
             latest = value;
             collectionError = null;
-            DateTime captured;
-            lastUpdate = DateTime.TryParse(value.CapturedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out captured) ? captured.ToUniversalTime() : DateTime.UtcNow;
+            lastUpdate = CaptureTime(value.CapturedAt);
             samples++;
             var temp = value.CpuTemperature;
             var gpu = value.Gpu ?? new GpuData();
+            UpdateHardwareCards(value, gpu);
+            UpdateSensorTiles(value, gpu);
+            UpdateHistory(temp == null ? null : temp.Value, gpu.Temperature, value.Network);
+            UpdateStatus();
+            if (!previewSaved && !string.IsNullOrEmpty(preview) && samples >= 3)
+                SavePreview();
+        }
+
+        void UpdateHardwareCards(Snapshot value, GpuData gpu)
+        {
+            var temp = value.CpuTemperature;
             Text("MachineName", value.ComputerModel + " · Local hardware monitor");
             Text("CpuName", value.CpuName);
             var cpu = value.Cpu ?? new CpuTelemetry();
@@ -386,69 +396,24 @@ namespace HardwareDeck
             Text("GpuFan", Display(gpu.FanPercent, " %", "0"));
             Find<ProgressBar>("GpuBar").Value = gpu.Load ?? 0;
             Text("Ram", Display(value.MemoryUsedGiB, "", "0.0") + " / " + Display(value.MemoryTotalGiB, "", "0.0"));
-            Text("Vram", Display(gpu.MemoryUsedMiB.HasValue ? gpu.MemoryUsedMiB / 1024 : null, "", "0.0") + " / " + Display(gpu.MemoryTotalMiB.HasValue ? gpu.MemoryTotalMiB / 1024 : null, "", "0.0"));
+            Text("Vram", Display(gpu.MemoryUsedMiB / 1024, "", "0.0") + " / " + Display(gpu.MemoryTotalMiB / 1024, "", "0.0"));
             Text("Power", PowerDisplay(gpu.PowerWatts, gpu.PowerLimitWatts, "0"));
-            Text("AwccState", value.AwccStatus);
-            Find<TextBlock>("AwccState").Foreground = Brush(value.Sensors.Count > 0 ? "#93A7B8" : "#E4B77A");
-            var fans = value.Sensors.Where(s => s.Kind == "fan").ToList();
-            Text("FanSummary", fans.Count(f => f.Value.HasValue) + " / " + fans.Count + " fan RPM channels available");
-            var fanKeys = fans.Select(f => f.Id).Concat(new[] { "gpu.fan" }).ToList();
-            if (fans.Count == 0)
-                fanKeys.Add("awcc.unavailable");
-            ReconcileTiles(Find<UniformGrid>("FanPanel"), fanTiles, fanKeys, false);
-            foreach (var fan in fans)
-            {
-                var associated = value.Sensors.FirstOrDefault(s => s.Kind == "temperature" && s.Id == fan.FanTemperatureSensorId);
-                string relation = fan.FanSensorCode.HasValue ? "Firmware association code: " + fan.FanSensorCode : "Firmware association unavailable";
-                if (associated != null)
-                    relation += "\nRelated temperature: " + associated.Name + " · " + associated.Id;
-                relation += "\nThis does not identify the physical fan position.";
-                fanTiles[fan.Id].Update(fan.Name, Display(fan.Value, " RPM", "0"), fan.Id + "\n" + relation, fan.Value, fan.Maximum, "#50D7B2");
-            }
+        }
 
-            fanTiles["gpu.fan"].Update("GPU fan", Display(gpu.FanPercent, " %", "0"), "NVIDIA · Driver-reported percentage", gpu.FanPercent, 100, "#8EB8FF");
-            if (fans.Count == 0)
-                fanTiles["awcc.unavailable"].Update("Chassis fans", "—", "Waiting for AWCC fan RPM", null, null, "#E4B77A");
-            var extraTemperatures = value.Sensors.Where(s => s.Kind == "temperature" && (temp == null || s.Id != temp.Id)).ToList();
-            ReconcileTiles(Find<UniformGrid>("TemperaturePanel"), temperatureTiles, extraTemperatures.Select(s => s.Id).ToList(), true);
-            foreach (var extra in extraTemperatures)
-                temperatureTiles[extra.Id].Update(extra.Name, Display(extra.Value, " °C", "0"), extra.Id, null, null, "#DCE8F2");
-            var network = value.Network ?? new NetworkData
-            {
-                Status = "Unavailable",
-                Detail = "Waiting for network data",
-                AdapterNames = new string[0]
-            };
-            string networkSource = network.Detail + "\n" + string.Join(", ", network.AdapterNames ?? new string[0]) + "\nRates are bytes per second, including local-network traffic.";
-            foreach (var name in new[]
-            {
-                "DownloadChartTitle",
-                "UploadChartTitle",
-                "DownloadChartCurrent",
-                "UploadChartCurrent"
-            }
-
-            )
-                Find<TextBlock>(name).ToolTip = networkSource;
-            history.Add(new HistoryPoint { Time = lastUpdate, Cpu = temp == null ? null : temp.Value, Gpu = gpu.Temperature, Download = network.DownloadBytesPerSecond, Upload = network.UploadBytesPerSecond });
-            history.RemoveAll(p => (lastUpdate - p.Time).TotalSeconds > 120);
-            DrawCharts();
-            UpdateStatus();
-            if (!previewSaved && !string.IsNullOrEmpty(preview) && samples >= 3)
-            {
-                window.UpdateLayout();
-                var surface = Find<ScrollViewer>("Viewport");
-                var dpi = PresentationSource.FromVisual(window).CompositionTarget.TransformToDevice;
-                var bitmap = new RenderTargetBitmap((int)Math.Ceiling(surface.ActualWidth * dpi.M11), (int)Math.Ceiling(surface.ActualHeight * dpi.M22), 96 * dpi.M11, 96 * dpi.M22, PixelFormats.Pbgra32);
-                bitmap.Render(surface);
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                using (var stream = File.Create(preview))
-                    encoder.Save(stream);
-                previewSaved = true;
-                if (!stay)
-                    window.Close();
-            }
+        void SavePreview()
+        {
+            window.UpdateLayout();
+            var surface = Find<ScrollViewer>("Viewport");
+            var dpi = PresentationSource.FromVisual(window).CompositionTarget.TransformToDevice;
+            var bitmap = new RenderTargetBitmap((int)Math.Ceiling(surface.ActualWidth * dpi.M11), (int)Math.Ceiling(surface.ActualHeight * dpi.M22), 96 * dpi.M11, 96 * dpi.M22, PixelFormats.Pbgra32);
+            bitmap.Render(surface);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using (var stream = File.Create(preview))
+                encoder.Save(stream);
+            previewSaved = true;
+            if (!stay)
+                window.Close();
         }
 
         void Elevate()
