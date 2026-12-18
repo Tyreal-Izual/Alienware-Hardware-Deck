@@ -62,16 +62,20 @@ close the app and remove only that settings file.
 | Balanced | B | Off |
 | Performance | P | OC01 |
 
-Independent **Cooling Q/B/P** and **OC Off/OC01/OC02** buttons use the same guarded
-switching and verification path. Q and B force CPU Off. OC01 and OC02 require P cooling.
-OC02 is manual-only; the main Performance button always selects OC01. P cooling with
-CPU Off or OC02 is shown as an independent combination.
+Use **Cooling P** to select Performance cooling without applying an OC preset.
+It works at firmware startup, with unknown OC, or when XTU cannot read the CPU.
+The dashboard verifies the thermal mode separately and flags unknown OC or unverified
+power limits. On the tested R16, P can raise the sustained CPU power limit to 253 W.
+
+**Cooling Q/B** still require verified CPU Off. OC01 and OC02 require P cooling.
+OC02 is manual-only. The main **Performance** button always targets OC01.
+P cooling with CPU Off or OC02 is shown as an independent combination.
 
 Controls highlight actual readback, and all buttons lock while a request is pending.
 AWCC's original workflow runs in the background. Main presets can reuse and minimize an
 existing AWCC window; **close AWCC before choosing OC02** so its CPU editor can run on a
 private desktop. AWCC game or power automation can override manual combinations.
-Unsupported versions, unavailable readback, and mismatches prevent verification.
+All changes require a supported installation and live thermal readback.
 
 **Firmware / Startup state** identifies the confirmed boot pattern separately from
 OEM presets. It performs no tuning; manual preset choices keep strict verification.

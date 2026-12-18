@@ -69,9 +69,10 @@ OC 身份由倍率、IccMax、电压模式与偏移判断。
 BIOS 散热功耗单独校验：在已审查机器上，Quiet／Balanced／Performance
 分别使用 170／180／253 W PL1，PL2 均为 253 W。
 
-Performance 散热配合 OC Off 时，AWCC Balanced 先建立默认 OC 设置；
-协调器确认后，再通过允许列表内的散热写入接口应用 Performance。
-最终 PL1 为 253 W，而不是 Off 配置文件中的 180 W。
+选择 **Cooling P** 仅使用允许列表内的散热写入接口。worker 检查已安装的 OEM 配置布局和
+AWCC 版本，通过 WMI 独立验证 P，无需识别 OC 或成功读取 XTU。最终读回单独报告 CPU 和功耗状态。
+在 P 散热下选择 **OC Off** 时，程序会在需要时通过 AWCC Balanced 建立默认 CPU 设置，
+确认后恢复 P，最终 PL1 为 253 W。
 主预设仍使用 AWCC 原生完整流程。
 
 请求必须连续四次读回匹配才确认成功。

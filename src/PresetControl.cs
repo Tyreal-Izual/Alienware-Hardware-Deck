@@ -13,6 +13,7 @@ namespace HardwareDeck
         public decimal? ShortPowerLimitWatts { get; set; }
         public bool PowerVerified { get; set; }
         public bool CanChange { get; set; }
+        public bool CanSelectPerformanceCooling { get; set; }
         public string Detail { get; set; }
         public string CapturedAt { get; set; }
 
@@ -36,11 +37,16 @@ namespace HardwareDeck
     public sealed class PresetTarget
     {
         public int Cooling { get; set; }
-        public int Cpu { get; set; }
+        // Only an explicit Cooling P request has no CPU target.
+        public int? Cpu { get; set; }
 
         public bool Matches(PresetState state)
         {
-            return state != null && state.CpuReadable && state.PowerVerified && state.Cooling == Cooling && state.Cpu == Cpu;
+            if (state == null || state.Cooling != Cooling)
+                return false;
+            if (!Cpu.HasValue)
+                return Cooling == PresetPolicy.Performance && state.CanSelectPerformanceCooling;
+            return state.CpuReadable && state.PowerVerified && state.Cpu == Cpu;
         }
     }
 
@@ -75,8 +81,19 @@ namespace HardwareDeck
             }
         }
 
+        internal static bool IsPerformanceCooling(PresetRequest request)
+        {
+            return request != null && request.Kind == "cooling" && request.Value == Performance;
+        }
+
         public static PresetTarget Resolve(PresetRequest request, PresetState current)
         {
+            if (IsPerformanceCooling(request))
+            {
+                if (current == null || !current.CanSelectPerformanceCooling || !current.Cooling.HasValue)
+                    throw new InvalidOperationException("Performance cooling requires a supported, connected thermal interface");
+                return new PresetTarget { Cooling = Performance };
+            }
             if (request == null || current == null || !current.CanChange || !current.Cooling.HasValue || !current.CpuReadable)
                 throw new InvalidOperationException("Fresh CPU and cooling readback is required");
             var target = new PresetTarget();
@@ -88,9 +105,7 @@ namespace HardwareDeck
             else if (request.Kind == "cooling" && IsCooling(request.Value))
             {
                 target.Cooling = request.Value;
-                if (request.Value == PresetPolicy.Performance && !current.Cpu.HasValue)
-                    throw new InvalidOperationException("Select a main preset to leave an unknown CPU configuration");
-                target.Cpu = request.Value == PresetPolicy.Performance ? current.Cpu.Value : 0;
+                target.Cpu = 0;
             }
             else if (request.Kind == "cpu" && (request.Value >= 0 && request.Value <= 2))
             {
@@ -122,6 +137,7 @@ namespace HardwareDeck
     internal interface IPresetBackend
     {
         PresetState Read();
+        PresetState ReadCooling();
         void ApplyAwcc(int preset);
         void ApplyCooling(int cooling);
         void ApplyOc02();
@@ -131,15 +147,33 @@ namespace HardwareDeck
     internal static class PresetTransaction
     {
         // Main presets map to Off or OC01; OC02 is manual-only.
-        // Confirm CPU Off before independent cooling changes. Main presets
+        // Confirm CPU Off before lowering cooling. Main presets
         // use AWCC's own full-preset workflow.
         internal static PresetResult Execute(PresetRequest request, IPresetBackend backend)
         {
             PresetTarget target = null;
             try
             {
-                var before = backend.Read();
+                var before = PresetPolicy.IsPerformanceCooling(request) ? backend.ReadCooling() : backend.Read();
                 target = PresetPolicy.Resolve(request, before);
+                if (!target.Cpu.HasValue)
+                {
+                    // Never run the AWCC preset/OC workflow or retry a failed thermal write here.
+                    if (!target.Matches(before))
+                        backend.ApplyCooling(PresetPolicy.Performance);
+                    if (PresetReadback.WaitFor(backend, target.Matches, backend.ReadCooling) == null)
+                        throw new InvalidOperationException("Performance cooling did not settle");
+                    // Report the actual CPU and power if available. A late thermal override still fails.
+                    var cooling = backend.Read();
+                    if (!target.Matches(cooling))
+                        throw new InvalidOperationException("Performance cooling changed during readback");
+                    return new PresetResult
+                    {
+                        Success = true,
+                        Actual = cooling,
+                        Message = "Performance cooling verified"
+                    };
+                }
                 if (target.Matches(before))
                     return new PresetResult
                     {
@@ -149,7 +183,6 @@ namespace HardwareDeck
                     };
                 if (target.Cpu == 2)
                 {
-                    // Cooling-only requests preserve an existing OC02 without activating it.
                     if (before.Cpu != 2)
                     {
                         var fresh = backend.Read();
@@ -196,7 +229,7 @@ namespace HardwareDeck
                 try
                 {
                     actual = backend.Read();
-                    if (target != null && (!actual.CpuReadable || actual.Cpu != 0) && actual.Cooling.HasValue && actual.Cooling != PresetPolicy.Performance)
+                    if (target != null && target.Cpu.HasValue && (!actual.CpuReadable || actual.Cpu != 0) && actual.Cooling.HasValue && actual.Cooling != PresetPolicy.Performance)
                     {
                         backend.ApplyCooling(PresetPolicy.Performance);
                         actual = backend.Read();
@@ -218,12 +251,14 @@ namespace HardwareDeck
 
     internal static class PresetReadback
     {
-        internal static PresetState WaitFor(IPresetBackend backend, Func<PresetState, bool> matches)
+        internal static PresetState WaitFor(IPresetBackend backend, Func<PresetState, bool> matches, Func<PresetState> read = null)
         {
+            if (read == null)
+                read = backend.Read;
             int stable = 0;
             for (int i = 0; i < 20; i++)
             {
-                var state = backend.Read();
+                var state = read();
                 stable = matches(state) ? stable + 1 : 0;
                 if (stable >= 4)
                     return state;

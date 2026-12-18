@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 
 namespace HardwareDeck
@@ -18,6 +19,18 @@ namespace HardwareDeck
         public PresetState Read()
         {
             return PresetStateFactory.Create(cpu.Read(true), thermal.ReadMode());
+        }
+
+        public PresetState ReadCooling()
+        {
+            // The P command and its four WMI confirmations never wait for XTU.
+            cpu.RequireProfiles();
+            var mode = thermal.ReadMode();
+            return new PresetState
+            {
+                Cooling = mode.CurrentId,
+                CanSelectPerformanceCooling = PresetStateFactory.SupportsPerformance(mode, AwccPresetBridge.AvailabilityIssue)
+            };
         }
 
         public void ApplyAwcc(int preset)
@@ -74,9 +87,19 @@ namespace HardwareDeck
 
     internal static class PresetStateFactory
     {
+        internal static bool SupportsPerformance(ThermalModeState thermal, string unavailable)
+        {
+            return unavailable == null && thermal.CanChange && thermal.CurrentId.HasValue &&
+                thermal.Presets != null && thermal.Presets.Any(p => p.Id == PresetPolicy.Performance);
+        }
+
         internal static PresetState Create(CpuPresetReading cpu, ThermalModeState thermal)
         {
-            string unavailable = AwccPresetBridge.AvailabilityIssue;
+            return Create(cpu, thermal, AwccPresetBridge.AvailabilityIssue);
+        }
+
+        internal static PresetState Create(CpuPresetReading cpu, ThermalModeState thermal, string unavailable)
+        {
             bool power = cpu.Readable && CoolingPowerPolicy.Matches(thermal.CurrentId, cpu.PowerLimitWatts, cpu.ShortPowerLimitWatts);
             string detail;
             if (!cpu.Readable)
@@ -103,6 +126,7 @@ namespace HardwareDeck
                 ShortPowerLimitWatts = cpu.ShortPowerLimitWatts,
                 PowerVerified = power,
                 CanChange = cpu.Readable && thermal.CanChange && unavailable == null,
+                CanSelectPerformanceCooling = cpu.ProfilesVerified && SupportsPerformance(thermal, unavailable),
                 Detail = detail
             };
         }

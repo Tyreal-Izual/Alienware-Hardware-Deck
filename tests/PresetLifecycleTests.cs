@@ -142,6 +142,17 @@ public static class PresetLifecycleTests
             tuning.Fail = true;
             var failed = reader.Read(true);
             Check(!failed.Readable && !failed.FirmwareStartup, "Read failure clears any earlier firmware classification");
+            thermal.Presets = new List<ThermalPreset> { new ThermalPreset { Id = PresetPolicy.Performance } };
+            var cooling = PresetStateFactory.Create(failed, thermal, null);
+            Check(cooling.CanSelectPerformanceCooling && !cooling.CanChange && !cooling.PowerVerified,
+                "A real XTU exception leaves only P available with an audited profile and live thermal interface");
+            Check(!PresetStateFactory.Create(failed, thermal, "Unsupported version").CanSelectPerformanceCooling,
+                "Cooling P still requires compatible AWCC");
+            Check(!PresetStateFactory.Create(new CpuPresetReading(), thermal, null).CanSelectPerformanceCooling,
+                "An unverified OEM layout cannot enable P");
+            thermal.Presets.Clear();
+            Check(!PresetStateFactory.Create(failed, thermal, null).CanSelectPerformanceCooling,
+                "The thermal catalog must explicitly include Performance");
         }
     }
 

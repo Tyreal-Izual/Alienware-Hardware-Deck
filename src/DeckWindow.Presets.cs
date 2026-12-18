@@ -24,7 +24,8 @@ namespace HardwareDeck
                 return;
             }
             if (!modeBusy && (previous.Cpu != next.Cpu || previous.Cooling != next.Cooling ||
-                previous.FirmwareStartup != next.FirmwareStartup))
+                previous.FirmwareStartup != next.FirmwareStartup || previous.CpuReadable != next.CpuReadable ||
+                previous.PowerVerified != next.PowerVerified || previous.CanChange != next.CanChange))
                 presetNotice = null;
         }
 
@@ -39,7 +40,14 @@ namespace HardwareDeck
         void RequestPreset(PresetRequest request)
         {
             var now = DateTime.UtcNow;
-            if (modeBusy || !HasFreshSample(now) || !PresetFresh(now))
+            if (modeBusy || !HasFreshSample(now))
+                return;
+            bool coolingOnly = PresetPolicy.IsPerformanceCooling(request);
+            bool fresh = PresetFresh(now);
+            if (!fresh && !coolingOnly)
+                return;
+            var mode = latest.ThermalMode;
+            if (mode == null || !mode.CanChange || !mode.CurrentId.HasValue || mode.Presets == null)
                 return;
             var state = latest.Preset;
             PresetTarget target;
@@ -52,15 +60,15 @@ namespace HardwareDeck
                 return;
             }
 
-            if (latest.ThermalMode == null || latest.ThermalMode.Presets == null || !latest.ThermalMode.Presets.Any(p => p.Id == target.Cooling))
+            if (!mode.Presets.Any(p => p.Id == target.Cooling))
                 return;
             if (target.Matches(state))
                 return;
             modeBusy = true;
             pendingRequest = request;
             presetNotice = null;
-            Text("ModeNotice", "Applying in background · Verifying CPU and cooling...");
-            UpdateModeButtons(true);
+            Text("ModeNotice", coolingOnly ? "Verifying Performance cooling..." : "Applying in background · Verifying CPU and cooling...");
+            UpdateModeButtons(true, fresh);
             // Offscreen fixture/preview windows never launch a hardware worker.
             if (!window.IsVisible || !string.IsNullOrEmpty(preview))
                 return;
@@ -84,31 +92,60 @@ namespace HardwareDeck
             });
         }
 
-        void UpdateModeButtons(bool fresh)
+        void UpdateModeButtons(bool live, bool fresh)
         {
             var mode = latest == null ? null : latest.ThermalMode;
             var state = latest == null ? null : latest.Preset;
-            bool enabled = fresh && state.CanChange && mode != null && mode.CanChange && !modeBusy;
+            bool thermalReady = live && state != null && mode != null && mode.CanChange && mode.CurrentId.HasValue && !modeBusy;
+            bool enabled = thermalReady && fresh && state.CanChange && state.CpuReadable;
+            bool allowP = thermalReady && state.CanSelectPerformanceCooling && state.Cooling.HasValue;
             bool conflict = fresh && state.Cpu > 0 && state.Cooling != PresetPolicy.Performance;
             bool firmware = fresh && state.CpuReadable && !state.Cpu.HasValue && state.PowerVerified &&
                 state.Cooling == PresetPolicy.Balanced && state.FirmwareStartup;
             Text("ModeCurrent", !fresh || !state.CpuReadable || !state.PowerVerified ? "Unverified" : conflict ? "Conflict" :
-                firmware ? "Firmware / Startup state" : state.LinkedPreset.HasValue ? "Linked" : "Independent");
+                firmware ? "Firmware / Startup state" : !state.Cpu.HasValue ? "OC unknown" :
+                state.LinkedPreset.HasValue ? "Linked" : "Independent");
             Find<TextBlock>("ModeCurrent").ToolTip = state == null ? "Waiting for CPU and cooling readback" : state.Detail;
             foreach (int id in PresetPolicy.CoolingModes)
             {
                 string name = PresetPolicy.Name(id);
                 bool supported = mode != null && mode.Presets != null && mode.Presets.Any(p => p.Id == id);
                 SetPresetButton("Mode" + name, name, enabled && supported, fresh && state.LinkedPreset == id, "preset", id, "Apply the full AWCC " + name + " preset");
-                SetPresetButton("Cooling" + name, name.Substring(0, 1), enabled && supported && (id != PresetPolicy.Performance || state.Cpu.HasValue), fresh && state.Cooling == id, "cooling", id, name + " cooling" + (id == PresetPolicy.Performance ? " · Preserve CPU Off / OC01 / OC02" : " · CPU OC switches Off first"));
+                bool performance = id == PresetPolicy.Performance;
+                SetPresetButton("Cooling" + name, name.Substring(0, 1), supported && (performance ? allowP : enabled),
+                    live && mode != null && mode.CurrentId.HasValue && state != null && state.Cooling == id, "cooling", id,
+                    performance ? "Performance cooling only · No OC preset applied · PL1 may rise to 253 W" :
+                    name + " cooling · CPU OC switches Off first");
             }
 
             SetPresetButton("CpuOff", "Off", enabled && state.Cooling.HasValue && PresetPolicy.IsCooling(state.Cooling.Value), fresh && state.CpuReadable && state.Cpu == 0, "cpu", 0, "OC Off · Retain cooling and its BIOS power policy");
             SetPresetButton("CpuOC01", "OC01", enabled && state.Cooling == PresetPolicy.Performance, fresh && state.CpuReadable && state.Cpu == 1, "cpu", 1, "CPU OC01 requires Performance cooling");
             SetPresetButton("CpuOC02", "OC02", enabled && state.Cooling == PresetPolicy.Performance, fresh && state.CpuReadable && state.Cpu == 2, "cpu", 2, "CPU OC02 · Manual only · Requires Performance cooling");
-            if (!modeBusy)
-                Text("ModeNotice", state != null && !state.CanChange ? state.Detail : !fresh ? "Waiting for fresh CPU and cooling readback" : conflict ? "CPU OC requires Performance cooling · Select a main preset" :
-                    firmware ? presetNotice ?? state.Detail : !state.Cpu.HasValue || !state.PowerVerified ? state.Detail : presetNotice ?? "OC and cooling verified");
+            if (modeBusy)
+                return;
+            string notice;
+            if (!live || state == null)
+                notice = "Waiting for fresh CPU and cooling readback";
+            else if (presetFailed && presetNotice != null)
+                notice = presetNotice;
+            else if (state.Cooling == PresetPolicy.Performance && state.CanSelectPerformanceCooling &&
+                (!fresh || !state.CpuReadable || !state.Cpu.HasValue || !state.PowerVerified))
+            {
+                notice = fresh && presetNotice != null ? presetNotice : "Performance cooling";
+                if (!fresh || !state.CpuReadable || !state.Cpu.HasValue)
+                    notice += " · OC unknown";
+                if (!fresh || !state.CpuReadable || !state.PowerVerified)
+                    notice += " · Power limits unverified";
+            }
+            else if (!fresh)
+                notice = allowP ? "CPU readback unavailable · Cooling P available" : "Waiting for fresh CPU and cooling readback";
+            else if (!state.CanChange || !state.CpuReadable)
+                notice = presetNotice ?? (allowP ? "CPU readback unavailable · Cooling P available" : state.Detail);
+            else if (conflict)
+                notice = presetNotice ?? "CPU OC requires Performance cooling · Select a main preset";
+            else
+                notice = presetNotice ?? (firmware || !state.Cpu.HasValue || !state.PowerVerified ? state.Detail : "OC and cooling verified");
+            Text("ModeNotice", notice);
         }
 
         void SetPresetButton(string control, string label, bool enabled, bool current, string kind, int value, string hint)
@@ -118,7 +155,8 @@ namespace HardwareDeck
             button.Tag = current ? "Current" : pending ? "Pending" : null;
             button.Content = label + (pending ? "…" : "");
             button.IsEnabled = enabled;
-            button.ToolTip = modeBusy ? "Waiting for CPU and cooling verification" : hint;
+            button.ToolTip = modeBusy ? (PresetPolicy.IsPerformanceCooling(pendingRequest) ?
+                "Waiting for Performance cooling verification" : "Waiting for CPU and cooling verification") : hint;
             System.Windows.Automation.AutomationProperties.SetName(button, hint);
             System.Windows.Automation.AutomationProperties.SetItemStatus(button, current ? "Current" : pending ? "Switching" : enabled ? "Available" : "Unavailable");
         }
@@ -129,6 +167,7 @@ namespace HardwareDeck
             modeBusy = false;
             pendingRequest = null;
             presetNotice = result.Message;
+            presetFailed = !result.Success;
             if (latest != null)
             {
                 latest.Preset = result.Actual ?? new PresetState

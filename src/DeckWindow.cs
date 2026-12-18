@@ -32,8 +32,10 @@ namespace HardwareDeck
         int samples;
         PresetRequest pendingRequest;
         string presetNotice;
+        bool presetFailed;
         bool modeBusy;
         bool? displayedPresetFresh;
+        bool displayedLive;
         string collectionError;
         bool? compactLayout;
         readonly DispatcherTimer clock = new DispatcherTimer();
@@ -294,10 +296,11 @@ namespace HardwareDeck
             bool live = HasFreshSample(now);
             bool fresh = live && PresetFresh(now);
             // Clock ticks only need to update readback controls at an expiry boundary.
-            if (!clockTick || displayedPresetFresh != fresh)
+            if (!clockTick || displayedPresetFresh != fresh || displayedLive != live)
             {
                 displayedPresetFresh = fresh;
-                UpdateModeButtons(fresh);
+                displayedLive = live;
+                UpdateModeButtons(live, fresh);
                 UpdateCpuPower(fresh);
                 UpdateCpuLimits(fresh);
             }

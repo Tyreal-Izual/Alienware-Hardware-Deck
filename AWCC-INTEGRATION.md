@@ -74,9 +74,11 @@ cache, plus the WMI thermal mode. OC identity uses ratios, IccMax, voltage mode 
 offset. BIOS cooling power is checked separately: Quiet/Balanced/Performance use
 170/180/253 W PL1, respectively, and 253 W PL2 on the audited machine.
 
-For Performance cooling with OC Off, AWCC Balanced establishes the stock OC settings;
-the coordinator verifies them before applying Performance cooling through the
-allowlisted thermal setter. The resulting PL1 is 253 W, not the Off file's 180 W.
+Selecting **Cooling P** uses only the allowlisted thermal setter. The worker checks
+the installed OEM layout and AWCC version, then verifies P through WMI independently
+of the OC identity and XTU availability. The final read reports CPU and power separately.
+Selecting **OC Off** while P is active uses AWCC Balanced to establish stock CPU
+settings when required, then restores P after CPU verification. The resulting PL1 is 253 W.
 Main presets still use the original full AWCC workflow.
 
 Four consecutive matching reads confirm a request. A cooling-mode change forces

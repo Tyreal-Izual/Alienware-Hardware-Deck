@@ -46,12 +46,12 @@ Evidence: `.local/oc02/dashboard-smoke-admin.txt`.
 | Main Balanced | Balanced | OEM Off |
 | Main Performance | Performance | OEM OC01 |
 | Cooling Q / B | Quiet / Balanced | Force OEM Off |
-| Cooling P | Performance | Retain verified Off / OC01 / OC02 |
+| Cooling P | Performance | No OC target, even if OC is unknown or XTU is unavailable |
 | OC Off | Retain selected standard cooling | OEM Off |
 | OC01 | Requires Performance cooling already selected | OEM OC01 |
 | OC02 | Requires Performance cooling already selected; manual only | OEM OC02 |
 
-Five combinations are permitted: Quiet/Off, Balanced/Off, Performance/Off,
+The five recognized combinations are Quiet/Off, Balanced/Off, Performance/Off,
 Performance/OC01 and Performance/OC02. Main presets never choose OC02; main
 Performance always returns to OC01. Quiet/Balanced cooling rejects both OC levels in
 the UI and in the worker policy. The linked main preset is highlighted only when
@@ -59,8 +59,17 @@ the observed CPU and cooling combination matches; Performance cooling with CPU O
 or OC02 is shown as Independent. Pending requests lock every control, and duplicate requests
 for an already verified combination perform no write.
 
-The component controls share the same policy, transaction, verification and result
-path as the main buttons. There is no separate competing CPU tuning implementation.
+**Cooling P** works even when the CPU preset is unknown, stale or unreadable.
+The dashboard still requires live thermal data and locks all controls during a request.
+The worker checks administrator access, the supported AWCC version, the installed OEM
+profile layout, current WMI mode and discovered P support. It skips the write when P
+is already active. Otherwise it sends only the allowlisted P command, without launching
+AWCC or selecting any CPU profile. A rejected write is reported without a retry.
+
+Four consecutive WMI reads must confirm P. The final combined read rechecks P and
+reports CPU and power separately. Unknown OC or unverified power limits are flagged.
+Only the thermal change succeeds in that case. Full presets, Q/B and OC controls
+retain their CPU and power checks.
 
 ## Firmware startup classification
 
@@ -87,9 +96,9 @@ startup label. The fingerprint is intentionally scoped to this audited configura
 including the captured favored-core indices.
 
 The CPU preset value stays null and the separate firmware marker is informational.
-It never satisfies an Off/OC01/OC02 target, lights a linked main preset, or relaxes the
-OC/cooling interlock. Cooling P alone remains unavailable until an OEM CPU preset is
-verified. An explicit main preset still applies the original AWCC workflow and must
+It never satisfies an Off/OC01/OC02 target or lights a linked main preset.
+Cooling P is available directly from startup. Leaving Balanced clears the startup
+label. An explicit main preset still applies the original AWCC workflow and must
 pass four matching readbacks. A failed request remains visibly failed even when the
 actual state still matches the startup pattern. No preset is applied automatically.
 
@@ -154,7 +163,7 @@ checks P again immediately before SAVE, then verifies the actual CPU and cooling
 AWCC stores this as its Custom CPU choice. Main preset clicks leave Custom and
 apply the normal Off/OC01 mapping. The original display-view preference is restored.
 
-For Performance cooling with OC Off, AWCC Balanced establishes the stock OC settings first, then
+When selecting OC Off under Performance cooling, AWCC Balanced can establish stock OC settings first, then
 the existing allowlisted thermal setter selects Performance cooling after OC
 confirmation. Selecting lower cooling while OC is active uses the corresponding
 full AWCC preset, and CPU Off must be confirmed. If a change cannot be verified and
@@ -176,7 +185,8 @@ Live reference measurements on this machine established:
 Performance cooling with OC Off therefore keeps the stock 60x favored P-core target
 and 307 A IccMax, but uses the 253 W cooling policy. It must not be compared against
 the Off file's 180 W PL1 field alone. OC identity and cooling power are verified
-separately; a wrong power limit still prevents success and a linked-preset highlight.
+separately. A power mismatch prevents full preset verification and a linked-preset
+highlight. Cooling P can still be confirmed through thermal readback alone.
 
 Independent combinations are live overrides. AWCC may still display the standard
 preset used to establish CPU Off, and its game/power automation can override the
@@ -188,7 +198,7 @@ manual cooling choice. HardwareDeck displays the actual combined readback.
   individual ratios and all 16 active E-core count limits, IccMax, voltage mode and voltage offset. The OC fingerprint must match
   the local OEM Off/OC01/OC02 definition. Missing IDs, invalid/zero-filled responses,
   custom or mismatching values in those controls never count as a verified OEM OC preset.
-- Cooling: read the actual firmware thermal mode through WMI and verify XTU PL1/PL2
+- Full verification uses the actual firmware thermal mode through WMI and checks XTU PL1/PL2
   against the measured policy above. Together, these checks cover 53 control values.
 - Completion: require four consecutive matching reads after the request. UI selection
   alone and requested settings never determine success. A fresh worker result cannot
@@ -200,7 +210,7 @@ manual cooling choice. HardwareDeck displays the actual combined readback.
 
 The initial compatibility scope is the audited R16 / i9-14900KF OEM layout and AWCC
 6.14.105.0. Administrator access is required for CPU and firmware readback. Other
-models, unsupported AWCC versions and unverifiable sources disable or reject control.
+models, unsupported AWCC versions and missing thermal readback disable or reject control.
 
 The verifier checks runtime CPU targets and cooling, not stability under load or
 every firmware parameter. It does not automatically reboot or accept AWCC warning

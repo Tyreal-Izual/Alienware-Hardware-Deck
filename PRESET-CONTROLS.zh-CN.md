@@ -44,20 +44,26 @@ OC02 可执行文件和视图已部署到项目根目录。
 | 主 Balanced | Balanced | OEM Off |
 | 主 Performance | Performance | OEM OC01 |
 | Cooling Q / B | Quiet / Balanced | 强制 OEM Off |
-| Cooling P | Performance | 保留已验证的 Off / OC01 / OC02 |
+| Cooling P | Performance | 不设 OC 目标，OC 未知或 XTU 不可用时也可切换 |
 | OC Off | 保留当前标准散热模式 | OEM Off |
 | OC01 | 要求已选择 Performance 散热 | OEM OC01 |
 | OC02 | 要求已选择 Performance 散热；仅手动选择 | OEM OC02 |
 
-允许五种组合：Quiet/Off、Balanced/Off、Performance/Off、Performance/OC01 和 Performance/OC02。
+可识别的五种组合为 Quiet/Off、Balanced/Off、Performance/Off、Performance/OC01 和 Performance/OC02。
 主预设不会选择 OC02；主 Performance 始终回到 OC01。
 Quiet／Balanced 散热下，界面和 worker 策略都会拒绝两个 OC 等级。
 只有实际 CPU 和散热组合匹配时，联动主预设才会高亮；
 Performance 散热配合 CPU Off 或 OC02 会显示为 Independent。
 请求待处理期间所有控件锁定；重复请求已经验证的组合不会执行写入。
 
-分项控件与主按钮共用同一套策略、事务、校验和结果路径，
-没有另一套相互竞争的 CPU 调参实现。
+**Cooling P** 在 CPU 预设未知、读数过期或无法读取时也可使用。面板仍要求实时散热数据，
+并在请求执行期间锁定所有控件。worker 会检查管理员权限、AWCC 版本、已安装的 OEM 配置布局、
+WMI 当前模式及固件是否支持 P。已处于 P 时跳过写入，否则仅发送允许列表内的 P 散热指令，
+不启动 AWCC 前端，也不选择 CPU 预设。写入被拒绝时报告失败，不重复写入。
+
+WMI 必须连续四次读回 P。最终组合读回会再次确认 P，分别报告 CPU 和功耗状态。
+若 OC 未知或功耗上限未验证，面板会明确提示，此时仅确认散热切换成功。
+主预设、Q/B 和 OC 控件保留原有的 CPU 和功耗校验。
 
 ## 固件开机状态识别
 
@@ -83,8 +89,8 @@ Performance 散热配合 CPU Off 或 OC02 会显示为 Independent。
 识别范围明确限定为这份已审查配置，包括记录到的优选核心索引。
 
 CPU 预设值保持 null，另设的固件标记仅用于说明状态。
-它不能满足 Off/OC01/OC02 目标，不点亮联动主预设，也不放宽 OC／散热互锁。
-在验证 OEM CPU 预设前，独立 Cooling P 仍不可用。
+它不能满足 Off/OC01/OC02 目标，也不点亮联动主预设。
+可以从开机状态直接选择 Cooling P。离开 Balanced 后，开机状态标签会清除。
 手动主预设仍调用 AWCC 原生流程，并要求连续四次读回匹配。
 即使实际状态仍符合开机模式，失败的切换请求也会保持明确的失败提示。
 不会自动应用任何预设。
@@ -144,7 +150,7 @@ OC02 通过私有桌面上的 AWCC 原生 Custom CPU 编辑器应用。
 AWCC 会将其保存为 Custom CPU 选项。
 点击主预设时会退出 Custom，应用常规 Off/OC01 映射，并恢复原来的视图显示偏好。
 
-Performance 散热配合 OC Off 时，先由 AWCC Balanced 建立默认 OC 设置，
+在 Performance 散热下选择 OC Off 时，程序会在需要时通过 AWCC Balanced 建立默认 OC 设置，
 确认 OC 后，再通过现有允许列表内的散热写入接口选择 Performance。
 OC 生效期间选择更低散热档位，会调用相应的完整 AWCC 预设，并必须确认 CPU Off。
 如果无法验证变更，且 CPU 状态未知或 OC 仍开启，worker 会尝试保持或恢复
@@ -165,7 +171,8 @@ BIOS 散热模式会独立于 OC 频率／电流设置改变 PL1。
 因此，Performance 散热配合 OC Off 会保留默认的优选 P 核 60x 目标倍率
 和 307 A IccMax，但使用 253 W 散热功耗策略。
 不能仅与 Off 配置文件中的 180 W PL1 字段比较。
-OC 身份和散热功耗分别校验；功耗上限错误仍会阻止成功状态和联动预设高亮。
+OC 身份和散热功耗分别校验。功耗上限不匹配时，完整预设无法通过校验，联动预设不会高亮。
+独立 Cooling P 仍可通过散热读回确认。
 
 独立组合属于实时覆盖。
 AWCC 可能仍显示用于建立 CPU Off 的标准预设，其游戏／电源自动化也可能覆盖手动散热选择。
@@ -177,7 +184,7 @@ HardwareDeck 显示的是实际组合读回结果。
   全部 16 个活动 E 核数量限制、IccMax、电压模式与电压偏移。
   OC 特征必须匹配本地 OEM Off/OC01/OC02 定义。
   控制 ID 缺失、无效或全零响应、自定义值和不匹配值都不能视为已验证的 OEM OC 预设。
-- 散热：通过 WMI 读取实际固件散热模式，并依据上述实测策略校验 XTU PL1／PL2。
+- 完整校验会通过 WMI 读取实际固件散热模式，并依据上述实测策略校验 XTU PL1／PL2。
   这些检查合计覆盖 53 个控制值。
 - 完成：请求后要求连续四次读回匹配。
   单纯的界面选择或请求设置不能决定成功；新的 worker 结果不会被更旧的传感器缓存快照覆盖。
@@ -187,7 +194,7 @@ HardwareDeck 显示的是实际组合读回结果。
 
 初始兼容范围是已审查的 R16／i9-14900KF OEM 布局和 AWCC 6.14.105.0。
 CPU 与固件读回需要管理员权限。
-其他机型、不支持的 AWCC 版本或无法验证的数据源会禁用或拒绝控制。
+其他机型、不支持的 AWCC 版本或缺失的散热读回会禁用或拒绝控制。
 
 校验器检查运行时 CPU 目标和散热，不代表负载稳定性测试，也不覆盖所有固件参数。
 它不会自动重启或接受 AWCC 警告对话框。

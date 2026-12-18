@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Allow Cooling P at any OC level, including unknown, firmware startup and unavailable XTU
+  readings. Verify cooling independently and retain all Q/B, main preset and OC guards.
 - Reuse chart controls across samples and redraw axes only when the plot size or scale changes.
 - Mark invalid or future sample times as stale and disable preset controls until fresh readback arrives.
   After a backward clock correction, restart chart history and refresh cached CPU readings.

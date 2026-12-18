@@ -44,6 +44,7 @@ namespace HardwareDeck
 
     public sealed class CpuPresetReading
     {
+        internal bool ProfilesVerified;
         public int? Level { get; set; }
         public bool Readable { get; set; }
         public bool FirmwareStartup { get; set; }
@@ -231,10 +232,8 @@ namespace HardwareDeck
             };
             try
             {
-                if (!administrator)
-                    throw new InvalidOperationException("Enable sensors to verify CPU presets");
-                if (off == null)
-                    LoadProfiles();
+                RequireProfiles();
+                result.ProfilesVerified = true;
                 var channel = connection.Get();
                 channel.RefreshActiveValuesFromHardwareAccess();
                 var all = channel.GetAllControls();
@@ -284,6 +283,17 @@ namespace HardwareDeck
             lastRead = utcNow();
             last = result;
             return result;
+        }
+
+        // Validate the installed OEM layout independently of live XTU availability.
+        internal void RequireProfiles()
+        {
+            if (disposed)
+                throw new ObjectDisposedException("CpuPresetReader");
+            if (!administrator)
+                throw new InvalidOperationException("Enable sensors to verify CPU presets");
+            if (off == null)
+                LoadProfiles();
         }
 
         void LoadProfiles()

@@ -90,6 +90,7 @@ public static class DisplayTests
                 ShortPowerLimitWatts = 253,
                 PowerVerified = true,
                 CanChange = true,
+                CanSelectPerformanceCooling = true,
                 CapturedAt = DateTime.UtcNow.ToString("o"),
                 Detail = "Fixture CPU readback verified"
             },
@@ -269,7 +270,7 @@ public static class DisplayTests
             .All(name => ((Button)window.FindName(name)).Tag == null), "Firmware must not highlight an OEM CPU or linked preset");
         Check((string)((Button)window.FindName("CoolingBalanced")).Tag == "Current", "Actual cooling remains highlighted");
         Check(!((Button)window.FindName("CpuOC01")).IsEnabled && !((Button)window.FindName("CpuOC02")).IsEnabled &&
-            !((Button)window.FindName("CoolingPerformance")).IsEnabled, "Firmware status preserves independent OC/cooling interlocks");
+            ((Button)window.FindName("CoolingPerformance")).IsEnabled, "Firmware permits only the cooling change without OC");
         Check(request.GetValue(deck) == null && typeof(DeckWindow).GetField("samplingTask", Private).GetValue(deck) == null,
             "Recognizing startup state queues no hardware operation");
         ((Button)window.FindName("ModeBalanced")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -379,7 +380,7 @@ public static class DisplayTests
         sample.Preset.CpuReadable = false;
         sample.Preset.CanChange = false;
         Call(deck, "Update", sample);
-        Check(buttons.All(b => !b.IsEnabled && b.Tag == null) && !fanP.IsEnabled, "Unverified CPU state disables writes");
+        Check(buttons.All(b => !b.IsEnabled && b.Tag == null) && fanP.IsEnabled, "Unreadable CPU permits only Cooling P");
         sample = Fixture();
         Call(deck, "Update", sample);
         typeof(DeckWindow).GetField("lastUpdate", Private).SetValue(deck, DateTime.UtcNow.AddSeconds(-30));
@@ -388,6 +389,79 @@ public static class DisplayTests
         performance.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(request.GetValue(deck) == null, "Stale programmatic clicks are rejected");
         Check(typeof(DeckWindow).GetField("samplingTask", Private).GetValue(deck) == null, "Fixture interaction never starts hardware collection");
+    }
+
+    static void TestCoolingOnly(DeckWindow deck, Window window)
+    {
+        var p = (Button)window.FindName("CoolingPerformance");
+        var notice = (TextBlock)window.FindName("ModeNotice");
+        var pending = typeof(DeckWindow).GetField("pendingRequest", Private);
+        var other = new[] { "ModeQuiet", "ModeBalanced", "ModePerformance", "CoolingQuiet", "CoolingBalanced",
+            "CpuOff", "CpuOC01", "CpuOC02" }.Select(name => (Button)window.FindName(name)).ToArray();
+        var sample = FirmwareFixture();
+        Call(deck, "Update", sample);
+        p.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var request = (PresetRequest)pending.GetValue(deck);
+        Check(request != null && request.Kind == "cooling" && request.Value == 161 &&
+            (string)p.Tag == "Pending" && !p.IsEnabled && other.All(b => !b.IsEnabled),
+            "Cooling P from startup queues just cooling and locks other controls");
+        var result = Fixture().Preset;
+        result.Cooling = 161;
+        result.Cpu = null;
+        result.CpuReadable = result.PowerVerified = result.CanChange = false;
+        result.Detail = "XTU offline";
+        Call(deck, "CompletePreset", new PresetResult { Success = true, Actual = result, Message = "Performance cooling verified" });
+        Check((string)p.Tag == "Current" && other.All(b => b.Tag == null && !b.IsEnabled) &&
+            notice.Text.Contains("Performance cooling verified") && notice.Text.Contains("OC unknown") &&
+            notice.Text.Contains("Power limits unverified"), "Confirm only P when XTU is unavailable");
+        p.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(pending.GetValue(deck) == null, "Repeat P does not queue a redundant write");
+
+        sample = Fixture();
+        sample.ThermalMode.CurrentId = sample.Preset.Cooling = 161;
+        sample.Preset.Cpu = null;
+        Call(deck, "Update", sample);
+        Check((string)p.Tag == "Current" && other.All(b => b.Tag == null) &&
+            ((TextBlock)window.FindName("ModeCurrent")).Text == "OC unknown" &&
+            !notice.Text.Contains("Power limits unverified"), "Verified power alone must never imply an OEM OC level");
+        sample.Preset.Cpu = 1;
+        sample.Preset.PowerVerified = false;
+        Call(deck, "Update", sample);
+        Check(notice.Text.Contains("Power limits unverified") && ((Button)window.FindName("ModePerformance")).Tag == null,
+            "A power mismatch is visible even when OC01 is known and P is active");
+
+        sample = Fixture();
+        sample.Preset.Cpu = null;
+        sample.Preset.CpuReadable = sample.Preset.PowerVerified = sample.Preset.CanChange = false;
+        Call(deck, "Update", sample);
+        sample.Preset.CapturedAt = DateTime.UtcNow.AddSeconds(-30).ToString("o");
+        Call(deck, "RefreshStatus", true);
+        Check(p.IsEnabled && other.All(b => !b.IsEnabled), "Live thermal data keeps P available when CPU cache expires");
+        foreach (var button in other)
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(pending.GetValue(deck) == null, "No other request can use the cooling-only exception");
+        p.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(pending.GetValue(deck) != null, "The click guard uses the live thermal sample independently of XTU");
+        Call(deck, "CompletePreset", new PresetResult { Actual = sample.Preset, Message = "Not verified: thermal override" });
+        Check(notice.Text.Contains("thermal override") && p.Tag == null, "Report failed cooling even when XTU is unavailable");
+        typeof(DeckWindow).GetField("lastUpdate", Private).SetValue(deck, DateTime.UtcNow.AddSeconds(-30));
+        Call(deck, "RefreshStatus", true);
+        p.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(!p.IsEnabled && pending.GetValue(deck) == null, "Clock tick disables P as soon as thermal data expires");
+        foreach (var block in new Action<Snapshot>[]
+        {
+            s => s.ThermalMode.CurrentId = null,
+            s => s.ThermalMode.CanChange = false,
+            s => s.ThermalMode.Presets.RemoveAll(mode => mode.Id == 161),
+            s => s.Preset.CanSelectPerformanceCooling = false
+        })
+        {
+            sample = Fixture();
+            block(sample);
+            Call(deck, "Update", sample);
+            p.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(!p.IsEnabled && pending.GetValue(deck) == null, "Thermal and compatibility guards apply to button and click");
+        }
     }
 
     static void TestHistory(DeckWindow deck, Window window)
@@ -638,6 +712,7 @@ public static class DisplayTests
         Check(((Grid)window.FindName("HistoryPanel")).ActualHeight == ((Grid)window.FindName("NetworkHistoryPanel")).ActualHeight, "Both history rows must shrink together");
         Check(((Canvas)window.FindName("GpuChart")).ActualHeight >= 90, "Adaptive charts must retain a readable plot");
         TestModeButtons(deck, window);
+        TestCoolingOnly(deck, window);
         TestFirmwareState(deck, window);
         TestCpuLimitStrip(deck, window);
         TestGpuRecovery(deck, window);

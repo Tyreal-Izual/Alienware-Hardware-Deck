@@ -22,6 +22,7 @@ public static class PresetTests
             CpuReadable = true,
             PowerVerified = true,
             CanChange = true,
+            CanSelectPerformanceCooling = true,
             CapturedAt = DateTime.UtcNow.ToString("o")
         };
     }
@@ -38,11 +39,23 @@ public static class PresetTests
     sealed class Fake : IPresetBackend
     {
         public PresetState State;
-        public bool FailCpu, OverrideCooling, FailPower;
+        public bool FailCpu, OverrideCooling, FailPower, FailCoolingWrite, LateOverride;
+        public int Reads, CoolingReads;
         public List<string> Calls = new List<string>();
+        public PresetState ReadCooling()
+        {
+            CoolingReads++;
+            return new PresetState
+            {
+                Cooling = OverrideCooling ? 163 : State.Cooling,
+                CanSelectPerformanceCooling = State.CanSelectPerformanceCooling
+            };
+        }
+
         public PresetState Read()
         {
-            if (OverrideCooling)
+            Reads++;
+            if (OverrideCooling || LateOverride)
                 State.Cooling = 163;
             if (FailPower)
                 State.PowerVerified = false;
@@ -73,6 +86,8 @@ public static class PresetTests
         public void ApplyCooling(int mode)
         {
             Calls.Add("cooling:" + mode);
+            if (FailCoolingWrite)
+                throw new InvalidOperationException("Thermal write failed");
             State.Cooling = mode;
         }
 
@@ -81,8 +96,66 @@ public static class PresetTests
         }
     }
 
+    static void TestCoolingOnly()
+    {
+        var p = Request("cooling", PresetPolicy.Performance);
+        foreach (int? level in new int?[] { null, 0, 1, 2 })
+        {
+            var fake = new Fake { State = State(160, level) };
+            var result = PresetTransaction.Execute(p, fake);
+            Check(result.Success && result.Actual.Cooling == 161 && result.Actual.Cpu == level &&
+                fake.Calls.SequenceEqual(new[] { "cooling:161" }),
+                "Cooling P must never apply an OC or main preset, including from conflicting combinations");
+            Check(fake.CoolingReads == 5 && fake.Reads == 1, "Confirm P four times without polling XTU");
+        }
+
+        var startup = new Fake { State = State(160, null) };
+        startup.State.FirmwareStartup = true;
+        Check(PresetTransaction.Execute(p, startup).Success && startup.Calls.SequenceEqual(new[] { "cooling:161" }) &&
+            startup.State.LinkedPreset == null, "Firmware startup may select P without an OEM CPU target");
+
+        var unavailable = new Fake { State = State(163, null), FailPower = true };
+        unavailable.State.CpuReadable = unavailable.State.CanChange = false;
+        foreach (var request in new[] { Request("cooling", 163), Request("cooling", 160), Request("preset", 161),
+            Request("cpu", 0), Request("cpu", 1), Request("cpu", 2), Request("other", 161) })
+            Check(!PresetTransaction.Execute(request, unavailable).Success && unavailable.Calls.Count == 0,
+                "Only Cooling P can bypass XTU readback");
+        var applied = PresetTransaction.Execute(p, unavailable);
+        Check(applied.Success && applied.Actual.Cooling == 161 && !applied.Actual.CpuReadable &&
+            !applied.Actual.PowerVerified && applied.Actual.LinkedPreset == null && unavailable.Calls.Count == 1,
+            "XTU failure permits thermal verification only");
+        Check(PresetTransaction.Execute(p, unavailable).Success && unavailable.Calls.Count == 1,
+            "An existing P mode needs no write even when XTU is down");
+        var mismatch = new Fake { State = State(160, 1), FailPower = true };
+        Check(PresetTransaction.Execute(p, mismatch).Success && mismatch.State.LinkedPreset == null &&
+            mismatch.Calls.SequenceEqual(new[] { "cooling:161" }), "P alone cannot verify a mismatched power policy");
+        var overridden = new Fake { State = State(160, null), OverrideCooling = true };
+        Check(!PresetTransaction.Execute(p, overridden).Success && overridden.Calls.SequenceEqual(new[] { "cooling:161" }),
+            "External cooling override fails without retrying the write or changing OC");
+        var late = new Fake { State = State(160, null), LateOverride = true };
+        Check(!PresetTransaction.Execute(p, late).Success && late.CoolingReads == 5 && late.Calls.Count == 1,
+            "A late override after four matching reads still fails the final check");
+        var rejected = new Fake { State = State(160, null), FailCoolingWrite = true };
+        Check(!PresetTransaction.Execute(p, rejected).Success && rejected.Calls.SequenceEqual(new[] { "cooling:161" }),
+            "A rejected P command never retries blindly or falls back to a full preset");
+        var blocked = new Fake { State = State(160, 0) };
+        blocked.State.CanSelectPerformanceCooling = false;
+        Check(!PresetTransaction.Execute(p, blocked).Success && blocked.Calls.Count == 0, "Unsupported P must not write");
+        blocked.State.CanSelectPerformanceCooling = true;
+        blocked.State.Cooling = null;
+        Check(!PresetTransaction.Execute(p, blocked).Success && blocked.Calls.Count == 0, "Missing thermal readback must not write");
+        foreach (int lower in new[] { 163, 160 })
+        {
+            var unknown = new Fake { State = State(161, null), FailCpu = true };
+            Check(!PresetTransaction.Execute(Request("cooling", lower), unknown).Success &&
+                unknown.Calls.SequenceEqual(new[] { "preset:" + lower, "cooling:161" }),
+                "Q/B still require Off and restore P on a failed downgrade");
+        }
+    }
+
     public static void Run()
     {
+        TestCoolingOnly();
         var settling = new Fake { State = State(161, 1) };
         int reads = 0;
         var verified = PresetReadback.WaitFor(settling, state => ++reads != 4);
@@ -97,12 +170,12 @@ public static class PresetTests
         foreach (int level in new[] { 0, 1, 2 })
             Check(!new PresetTarget { Cooling = 160, Cpu = level }.Matches(firmware),
                 "Firmware startup cannot satisfy an OEM CPU target");
-        foreach (var request in new[] { Request("cpu", 1), Request("cpu", 2), Request("cooling", 161) })
+        foreach (var request in new[] { Request("cpu", 1), Request("cpu", 2) })
         {
             var guarded = new Fake { State = State(160, null) };
             guarded.State.FirmwareStartup = true;
             Check(!PresetTransaction.Execute(request, guarded).Success && guarded.Calls.Count == 0,
-                "Firmware status does not relax independent OC/cooling guards");
+                "Firmware status does not relax independent OC guards");
         }
         var applyStock = new Fake { State = firmware };
         Check(PresetTransaction.Execute(Request("preset", 160), applyStock).Success &&
@@ -152,7 +225,7 @@ public static class PresetTests
             Check(PresetPolicy.Resolve(Request("cooling", mode), State(161, 1)).Cpu == 0, "Reducing cooling must force CPU Off");
         }
 
-        Check(PresetPolicy.Resolve(Request("cooling", 161), State(160, 0)).Cpu == 0, "Performance cooling must preserve CPU Off");
+        Check(!PresetPolicy.Resolve(Request("cooling", 161), State(160, 0)).Cpu.HasValue, "Cooling P sets no CPU target");
         foreach (var request in new[]
         {
             Request("cpu", 3),
