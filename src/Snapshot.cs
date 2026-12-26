@@ -44,6 +44,9 @@ namespace HardwareDeck
         public CpuTelemetry Cpu { get; set; }
         public ThermalModeState ThermalMode { get; set; }
         public PresetState Preset { get; set; }
+        // Historical data is display-only. PresetPolicy receives only Preset.
+        public CpuPresetReading PreviousCpuPreset { get; set; }
+        internal int? XtuRevision;
         public double? MemoryUsedGiB { get; set; }
         public double? MemoryTotalGiB { get; set; }
         public GpuData Gpu { get; set; }

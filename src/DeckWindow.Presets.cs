@@ -18,7 +18,7 @@ namespace HardwareDeck
             // after the system clock moves backwards.
             DateTime prior = CaptureTime(previous.CapturedAt);
             DateTime current = CaptureTime(next.CapturedAt);
-            if (current != DateTime.MinValue && current < prior && prior <= DateTime.UtcNow)
+            if (previous.CpuReadable && current != DateTime.MinValue && current < prior && prior <= DateTime.UtcNow)
             {
                 incoming.Preset = previous;
                 return;
@@ -31,7 +31,7 @@ namespace HardwareDeck
 
         bool PresetFresh(DateTime now)
         {
-            if (latest.Preset == null)
+            if (latest.Preset == null || latest.PreviousCpuPreset != null)
                 return false;
             double age = (now - CaptureTime(latest.Preset.CapturedAt)).TotalSeconds;
             return age >= 0 && age <= Math.Max(8, 3 * interval / 1000.0);
@@ -104,9 +104,11 @@ namespace HardwareDeck
             bool firmware = fresh && state.CpuReadable && !state.Cpu.HasValue && state.PowerVerified &&
                 state.Cooling == PresetPolicy.Balanced && state.FirmwareStartup;
             bool unknown = !firmware && cpu != 0 && cpu != 1 && cpu != 2;
-            Text("ModeCurrent", !fresh || !state.CpuReadable || !state.PowerVerified ? "Unverified" : conflict ? "Conflict" :
+            Text("ModeCurrent", previousCpu != null ? "XTU stale" :
+                !fresh || !state.CpuReadable || !state.PowerVerified ? "Unverified" : conflict ? "Conflict" :
                 firmware ? "Firmware / Startup state" : unknown ? "OC unknown" :
                 state.LinkedPreset.HasValue ? "Linked" : "Independent");
+            Find<TextBlock>("ModeCurrent").Foreground = Brush(previousCpu != null ? "#E4B77A" : "#E8F0F6");
             Find<TextBlock>("ModeCurrent").ToolTip = state == null ? "Waiting for CPU and cooling readback" : state.Detail;
             foreach (int id in PresetPolicy.CoolingModes)
             {
@@ -136,6 +138,13 @@ namespace HardwareDeck
                 notice = "Waiting for fresh CPU and cooling readback";
             else if (presetFailed && presetNotice != null)
                 notice = presetNotice;
+            else if (previousCpu != null)
+            {
+                string last = previousCpu.Level == 0 ? "Off" : previousCpu.Level == 1 ? "OC01" :
+                    previousCpu.Level == 2 ? "OC02" : previousCpu.FirmwareStartup && state.Cooling == PresetPolicy.Balanced ?
+                    "Firmware / Startup" : "unknown";
+                notice = "XTU stale · Last OC state: " + last + " · Showing previous limits";
+            }
             else if (fresh && state.CpuReadable && !state.CanChange && allowP)
                 notice = state.Detail + " · Cooling P available";
             else if (state.Cooling == PresetPolicy.Performance && state.CanSelectPerformanceCooling &&
@@ -187,6 +196,12 @@ namespace HardwareDeck
             presetFailed = !result.Success;
             if (latest != null)
             {
+                latest.PreviousCpuPreset = null;
+                if (latest.Cpu != null)
+                {
+                    latest.Cpu.VoltageVolts = null;
+                    latest.Cpu.PreviousVoltageVolts = null;
+                }
                 latest.Preset = result.Actual ?? new PresetState
                 {
                     CapturedAt = DateTime.UtcNow.ToString("o"),

@@ -105,10 +105,10 @@ actual state still matches the startup pattern. No preset is applied automatical
 
 ## Live CPU limits
 
-The read-only strip shares the verified XTU readback, with a one-second cache and
-forced refresh after preset requests or observed cooling changes. Known references
-remain visible; only an exact current match is highlighted. Other values are shown
-explicitly, mixed per-core groups show **Mixed**, and unavailable/stale values show
+The read-only strip uses background XTU readings. Exact current matches appear in
+green. After a temporary failure, amber marks the previous limits for up to 15 seconds
+from capture. These values cannot confirm a preset or enable a change. Other values
+are shown explicitly, mixed per-core groups show **Mixed**, and missing limits show
 an em dash. Hover details include all eight individual P-core ceilings and the
 separate 1–8 active-P-core-count limits. The E-core group shows 44×/45× references;
 it highlights a value only when all 16 individual and all 16 active-count limits
@@ -204,9 +204,9 @@ manual cooling choice. HardwareDeck displays the actual combined readback.
 - Completion: require four consecutive matching reads after the request. UI selection
   alone and requested settings never determine success. A fresh worker result cannot
   be overwritten by an older cached sensor snapshot.
-- Sampling: reuse the XTU connection and cache ordinary CPU-preset reads for one
-  second. Requests and observed cooling changes force fresh reads, so a new cooling
-  mode is not paired with the previous mode's cached CPU state. The readback interface exposes no tuning
+- Monitoring reuses XTU channels. A worker completion or observed cooling change
+  invalidates the cache and outstanding replies. The preset worker always makes
+  its own synchronous hardware reads. The readback interface exposes no tuning
   setter, SDK initialization, driver installation or voltage-write operation.
 
 The audited hardware scope remains the R16 / i9-14900KF. Administrator access is

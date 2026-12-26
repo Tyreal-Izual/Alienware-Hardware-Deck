@@ -10,6 +10,8 @@ namespace HardwareDeck
         public double? FrequencyGHz { get; set; }
         public double? PowerWatts { get; set; }
         public double? VoltageVolts { get; set; }
+        public double? PreviousVoltageVolts { get; set; }
+        public string VoltageCapturedAt { get; set; }
         public string FrequencySource { get; set; }
         public string PowerSource { get; set; }
         public string VoltageSource { get; set; }
@@ -24,9 +26,14 @@ namespace HardwareDeck
         DateTime nextPowerProbe = DateTime.MinValue, nextVoltageProbe = DateTime.MinValue;
         string voltageName;
         bool powerPrimed;
+        readonly SensorTiming frequencyTiming = new SensorTiming("sensor.frequency");
+        readonly SensorTiming powerTiming = new SensorTiming("sensor.power");
         readonly XtuVoltageReader xtuVoltage = new XtuVoltageReader();
+        readonly XtuPoller<CpuTelemetry> voltage;
         public CpuTelemetryReader()
         {
+            voltage = new XtuPoller<CpuTelemetry>("xtu.voltage", ReadVoltage,
+                sample => sample.VoltageVolts.HasValue ? null : sample.VoltageSource, ReleaseVoltage);
             try
             {
                 nominal = new PerformanceCounter("Processor Information", "Processor Frequency", "_Total", true);
@@ -143,24 +150,36 @@ namespace HardwareDeck
 
         public CpuTelemetry Read()
         {
+            return Read(null, CpuPresetReader.Revision);
+        }
+
+        internal CpuTelemetry Read(int? cooling, int revision)
+        {
             var value = new CpuTelemetry
             {
                 FrequencySource = "Estimated from Windows performance counters",
                 PowerSource = "Intel IPF · RAPL / CPU participant 0",
                 VoltageLabel = "Voltage"
             };
+            var timer = Stopwatch.StartNew();
+            string frequencyError = null;
             if (nominal != null && performance != null)
             {
                 try
                 {
                     value.FrequencyGHz = Frequency(nominal.NextValue(), performance.NextValue());
                 }
-                catch
+                catch (Exception ex)
                 {
+                    frequencyError = ex.GetType().Name;
                 }
             }
+            frequencyTiming.Record(timer.ElapsedMilliseconds,
+                value.FrequencyGHz.HasValue ? null : frequencyError ?? "Frequency counters unavailable");
 
+            timer.Restart();
             FindPower();
+            string powerError = powerSensor == null ? "Power sensor unavailable" : null;
             if (powerSensor != null)
             {
                 try
@@ -168,15 +187,35 @@ namespace HardwareDeck
                     powerSensor.Get();
                     if (powerPrimed && powerSensor["Power"] != null)
                         value.PowerWatts = RaplPower(Convert.ToDouble(powerSensor["Power"], CultureInfo.InvariantCulture));
+                    if (powerPrimed && !value.PowerWatts.HasValue)
+                        powerError = "Invalid power sample";
                     powerPrimed = true;
                 }
-                catch
+                catch (Exception ex)
                 {
+                    powerError = ex.GetType().Name;
                     powerSensor.Dispose();
                     powerSensor = null;
                 }
             }
+            powerTiming.Record(timer.ElapsedMilliseconds, powerError);
 
+            CpuTelemetry previous;
+            DateTime captured;
+            string issue;
+            var current = voltage.Get(cooling, revision, out previous, out captured, out issue);
+            if (current != null || previous != null)
+                value.VoltageCapturedAt = captured.ToString("o");
+            value.VoltageVolts = current == null ? null : current.VoltageVolts;
+            value.PreviousVoltageVolts = previous == null ? null : previous.VoltageVolts;
+            value.VoltageSource = current == null ? issue : current.VoltageSource;
+            return value;
+        }
+
+        // Both the XTU channel and the optional WMI fallback belong to this poller.
+        CpuTelemetry ReadVoltage()
+        {
+            var value = new CpuTelemetry();
             value.VoltageVolts = xtuVoltage.Read();
             value.VoltageSource = xtuVoltage.Status;
             if (!value.VoltageVolts.HasValue)
@@ -210,6 +249,11 @@ namespace HardwareDeck
                 performance.Dispose();
             if (powerSensor != null)
                 powerSensor.Dispose();
+            voltage.Dispose();
+        }
+
+        void ReleaseVoltage()
+        {
             if (voltageSensor != null)
                 voltageSensor.Dispose();
             xtuVoltage.Dispose();

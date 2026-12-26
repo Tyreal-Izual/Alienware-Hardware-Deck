@@ -89,6 +89,18 @@ sample times disable preset changes. A backward clock correction starts a new hi
 Charts reuse their controls and rebuild axes only when the size or scale changes.
 Missing values break the trace until readings resume.
 
+**XTU monitoring** uses one [XtuPoller](src/XtuPoller.cs) thread per read-only
+channel. Each waits one second after success and 2/4/8 seconds after repeated failures.
+Monitoring WCF operations have a 1.5-second timeout. A monotonic clock rejects replies
+taking four seconds or more. After a failure or four seconds without fresh readings,
+the previous sample is display-only until its age reaches 15 seconds. Cooling changes
+and preset completions discard prior results. The separate preset worker still uses
+forced synchronous reads with a 650 ms operation timeout.
+
+[SensorTiming](src/SensorTiming.cs) records slow calls (750 ms or more), failures
+and recoveries in the bounded local runtime log. It limits repeated reports of the same
+condition to one per source per 30 seconds. Ordinary samples stay in memory.
+
 **GPU sampling:** the same EXE's internal `--gpu-worker` entry reads NVML once per
 second and sends bounded JSON lines. It loads no view and changes no hardware settings.
 The parent assigns a kill-on-close Windows job before sending the startup handshake;

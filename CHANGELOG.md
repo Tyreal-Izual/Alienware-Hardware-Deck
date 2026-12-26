@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Poll XTU voltage and CPU settings independently of the dashboard sampler.
+  Mark short-lived historical values as stale, retry failed reads and log slow or failed sources.
 - Check AWCC 6.x frontend capabilities at runtime starting with 6.14.105.0.
   Verify independent Cooling P through platform, firmware and thermal profile checks.
 - Show read-only Firmware / Startup and Unknown indicators next to OC02, including when controls are locked.

@@ -26,7 +26,7 @@ namespace HardwareDeck
 
         internal XtuVoltageReader(Func<IXtuVoltageReadOnly> open, Func<DateTime> utcNow, bool administrator)
         {
-            connection = new XtuConnection<IXtuVoltageReadOnly>(open, 750, 65536);
+            connection = new XtuConnection<IXtuVoltageReadOnly>(open, 1500, 65536);
             this.utcNow = utcNow;
             this.administrator = administrator;
             Status = "Waiting for the AWCC/Intel XTU voltage source";
@@ -45,7 +45,7 @@ namespace HardwareDeck
             if (lastFailure.HasValue)
             {
                 double elapsed = (utcNow() - lastFailure.Value).TotalSeconds;
-                if (elapsed >= 0 && elapsed < 60)
+                if (elapsed >= 0 && elapsed < 2)
                     return null;
             }
             try
@@ -58,11 +58,11 @@ namespace HardwareDeck
                     return value;
                 }
 
-                Status = "AWCC/Intel XTU returned no valid CPU voltage; retrying in 60 s";
+                Status = "AWCC/Intel XTU returned no valid CPU voltage";
             }
             catch (Exception ex)
             {
-                Status = "AWCC/Intel XTU voltage unavailable (" + ex.GetType().Name + "); retrying in 60 s";
+                Status = "AWCC/Intel XTU voltage unavailable (" + ex.GetType().Name + ")";
             }
 
             connection.Reset();

@@ -551,6 +551,55 @@ public static class DisplayTests
         Check(!balanced.IsEnabled && power.Text == "83.6 / — W", "Clock ticks still clear expired limits between samples");
     }
 
+    static void TestXtuOutage(DeckWindow deck, Window window)
+    {
+        var sample = Fixture();
+        Func<string, TextBlock> label = id => (TextBlock)window.FindName(id);
+        var previous = new CpuPresetReading
+        {
+            Level = 1, Limits = LimitFixture(true), PowerLimitWatts = 253, Readable = true,
+            CapturedAt = DateTime.UtcNow.AddSeconds(-3).ToString("o")
+        };
+        sample.PreviousCpuPreset = previous;
+        sample.Preset = new PresetState
+        {
+            Cooling = 161, CanSelectPerformanceCooling = true,
+            CapturedAt = DateTime.UtcNow.ToString("o"), Detail = "XTU timeout"
+        };
+        sample.ThermalMode.CurrentId = 161;
+        sample.Cpu.VoltageVolts = null;
+        sample.Cpu.PreviousVoltageVolts = 1.125;
+        sample.Cpu.VoltageCapturedAt = previous.CapturedAt;
+        Call(deck, "Update", sample);
+        Check(label("LiveState").Text == "LIVE" && label("ModeCurrent").Text == "XTU stale" &&
+            label("ModeNotice").Text.Contains("Last OC state: OC01"), "Only XTU goes stale during a read failure");
+        Check(label("CpuPower").Text == "83.6 / 253 W" && label("CpuPowerTitle").Text.Contains("stale") &&
+            label("CpuVoltage").Text == "1.125 V" && label("CpuVoltageTitle").Text.Contains("stale"),
+            "Retained voltage and PL1 are clearly labeled, live package power remains available");
+        Check((string)label("IccSecond").Tag == "Stale" && (string)label("OtherPSecond").Tag == "Stale" &&
+            (string)label("EcoreFirst").Tag == "Stale", "Historical limits cannot light up as current");
+        CheckOcStatus(window, "CpuUnknown");
+        foreach (string id in new[] { "ModeQuiet", "ModeBalanced", "ModePerformance", "CoolingQuiet",
+            "CoolingBalanced", "CpuOff", "CpuOC01", "CpuOC02" })
+        {
+            var button = (Button)window.FindName(id);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(!button.IsEnabled && typeof(DeckWindow).GetField("pendingRequest", Private).GetValue(deck) == null,
+                id + " cannot use stale XTU data even on a programmatic click");
+        }
+        Check(((Button)window.FindName("CoolingPerformance")).IsEnabled, "Independent P is governed by live thermal state");
+        previous.CapturedAt = sample.Cpu.VoltageCapturedAt = DateTime.UtcNow.AddSeconds(-16).ToString("o");
+        Call(deck, "RefreshStatus", true);
+        Check(label("CpuPower").Text == "83.6 / — W" && label("CpuVoltage").Text == "Unavailable" &&
+            label("IccSecond").Tag == null && !label("ModeNotice").Text.Contains("Last OC state"),
+            "Clock tick clears expired history even without a new sample");
+        Call(deck, "Update", Fixture());
+        CheckOcStatus(window, "CpuOff");
+        Check(label("CpuPower").Text == "83.6 / 180 W" && label("CpuVoltage").Text == "1.173 V" &&
+            !label("CpuPowerTitle").Text.Contains("stale") && !label("CpuVoltageTitle").Text.Contains("stale") &&
+            ((Button)window.FindName("ModePerformance")).IsEnabled, "Fresh XTU readings restore controls and labels");
+    }
+
     static void TestPowerLabels(DeckWindow deck, Window window)
     {
         var cpu = (TextBlock)window.FindName("CpuPower");
@@ -769,6 +818,7 @@ public static class DisplayTests
         TestCpuLimitStrip(deck, window);
         TestGpuRecovery(deck, window);
         TestPowerLabels(deck, window);
+        TestXtuOutage(deck, window);
         TestHistory(deck, window);
         TestSampleTime(deck, window);
         sample.CapturedAt = DateTime.UtcNow.ToString("o");

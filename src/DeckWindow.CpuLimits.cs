@@ -11,7 +11,8 @@ namespace HardwareDeck
         void UpdateCpuLimits(bool fresh)
         {
             var state = latest == null ? null : latest.Preset;
-            var limits = fresh && state.CpuReadable ? state.Limits : null;
+            var limits = previousCpu != null ? previousCpu.Limits : fresh && state.CpuReadable ? state.Limits : null;
+            string prefix = previousCpu == null ? "" : "Stale · Last known XTU values\n";
             bool groups = limits != null && limits.HasCoreGroups;
             SetLimitChoices("Icc", limits == null ? null : (decimal?)limits.IccMaxAmps, 307, 316, " A", false);
             SetLimitChoices("Favored", groups ? limits.UniformRatio(true) : null, 60, 61, "×", groups);
@@ -22,8 +23,8 @@ namespace HardwareDeck
                 .OrderBy(c => c.Index).Select(c => "P" + c.Index)) : "Favored P");
 
             Find<FrameworkElement>("IccLimits").ToolTip =
-                "Read only · Processor Core IccMax (XTU control 102)\nConfigured current ceiling, not measured current draw.\n307 A: OEM Off · 316 A: firmware startup / OC01 / OC02.";
-            string detail = "Read only · Per-core ratio ceilings, not current clock speeds.";
+                prefix + "Read only · Processor Core IccMax (XTU control 102)\nConfigured current ceiling, not measured current draw.\n307 A: OEM Off · 316 A: firmware startup / OC01 / OC02.";
+            string detail = prefix + "Read only · Per-core ratio ceilings, not current clock speeds.";
             if (limits != null && limits.Pcores != null)
                 detail += "\n" + string.Join(" · ", limits.Pcores.OrderBy(c => c.Index)
                     .Select(c => "P" + c.Index + (c.Favored == true ? " ★" : "") + ": " +
@@ -38,7 +39,7 @@ namespace HardwareDeck
             Find<FrameworkElement>("FavoredLimits").ToolTip = detail;
             Find<FrameworkElement>("OtherPLimits").ToolTip = detail;
 
-            string edetail = "Read only · E-core ratio ceilings, not current clock speeds.\n44×: firmware startup / OEM Off / OC01 · 45×: OC02.";
+            string edetail = prefix + "Read only · E-core ratio ceilings, not current clock speeds.\n44×: firmware startup / OEM Off / OC01 · 45×: OC02.";
             if (ecores)
             {
                 edetail += "\nIndividual E-core limits:" + RatioRows(limits.EcoreRatios, "E", 0);
@@ -62,10 +63,11 @@ namespace HardwareDeck
             {
                 var badge = Find<TextBlock>(prefix + choice.Suffix);
                 bool selected = current == choice.Value;
-                badge.Tag = selected ? "Current" : null;
+                string status = previousCpu == null ? "Current" : "Stale";
+                badge.Tag = selected ? status : null;
                 System.Windows.Automation.AutomationProperties.SetName(badge,
                     prefix + " limit " + choice.Value.ToString("0.##", CultureInfo.InvariantCulture) + unit);
-                System.Windows.Automation.AutomationProperties.SetItemStatus(badge, selected ? "Current" : "Reference");
+                System.Windows.Automation.AutomationProperties.SetItemStatus(badge, selected ? status : "Reference");
             }
             var actual = Find<TextBlock>(prefix + "Actual");
             actual.Visibility = current == first || current == second ? Visibility.Collapsed : Visibility.Visible;

@@ -36,6 +36,7 @@ namespace HardwareDeck
         bool modeBusy;
         bool? displayedPresetFresh;
         bool displayedLive;
+        CpuPresetReading previousCpu;
         string collectionError;
         bool? compactLayout;
         readonly DispatcherTimer clock = new DispatcherTimer();
@@ -284,13 +285,42 @@ namespace HardwareDeck
             return Display(current, "", currentFormat) + " / " + Display(limit, "", "0.##") + " W";
         }
 
+        static bool WithinRetention(string timestamp, DateTime now)
+        {
+            double age = (now - CaptureTime(timestamp)).TotalMilliseconds;
+            return age >= 0 && age < XtuPoller<CpuPresetReading>.RetainMs;
+        }
+
+        void UpdateVoltage(bool live, DateTime now)
+        {
+            if (latest == null)
+                return;
+            var cpu = latest.Cpu ?? new CpuTelemetry();
+            string captured = cpu.VoltageCapturedAt ?? latest.CapturedAt;
+            double? volts = WithinRetention(captured, now) ? cpu.VoltageVolts ?? cpu.PreviousVoltageVolts : null;
+            bool stale = volts.HasValue && (!live || !cpu.VoltageVolts.HasValue);
+            Text("CpuVoltageTitle", stale ? "CPU voltage · stale" : "CPU voltage");
+            Text("CpuVoltage", volts.HasValue ? Display(volts, " V", "0.000") : "Unavailable");
+            var voltage = Find<TextBlock>("CpuVoltage");
+            voltage.Foreground = Brush(stale ? "#E4B77A" : "#F4F8FC");
+            voltage.ToolTip = (stale ? "Last known voltage · " : "") + cpu.VoltageSource;
+        }
+
         void UpdateCpuPower(bool fresh)
         {
             var cpu = latest == null ? null : latest.Cpu;
             var preset = latest == null ? null : latest.Preset;
             bool readable = fresh && preset.CpuReadable;
-            double? limit = readable && preset.PowerLimitWatts > 0 ? (double?)preset.PowerLimitWatts.Value : null;
+            decimal? watts = readable ? preset.PowerLimitWatts : previousCpu == null ? null : previousCpu.PowerLimitWatts;
+            double? limit = watts > 0 ? (double?)watts.Value : null;
+            Text("CpuPowerTitle", previousCpu == null ? "Package power / limit" : "Power / stale limit");
             Text("CpuPower", PowerDisplay(cpu == null ? null : cpu.PowerWatts, limit, "0.0"));
+            Find<TextBlock>("CpuPowerTitle").Foreground = Brush(previousCpu == null ? "#9CAEBB" : "#E4B77A");
+            if (previousCpu != null)
+            {
+                Find<TextBlock>("CpuPower").ToolTip = "Live package power / last known PL1 · XTU readback stale";
+                return;
+            }
             Find<TextBlock>("CpuPower").ToolTip = (cpu == null ? "CPU package power" : cpu.PowerSource) + "\nLimit: current sustained package power limit (PL1), read from Intel XTU" + (readable && preset.ShortPowerLimitWatts > 0 ? "\nShort boost limit (PL2): " + preset.ShortPowerLimitWatts.Value.ToString("0.##", CultureInfo.InvariantCulture) + " W" : "") + (limit.HasValue ? "" : "\nLimit unavailable: waiting for fresh CPU readback");
         }
 
@@ -304,9 +334,13 @@ namespace HardwareDeck
             var now = DateTime.UtcNow;
             bool live = HasFreshSample(now);
             bool fresh = live && PresetFresh(now);
+            var previous = live && latest.PreviousCpuPreset != null &&
+                WithinRetention(latest.PreviousCpuPreset.CapturedAt, now) ? latest.PreviousCpuPreset : null;
+            UpdateVoltage(live, now);
             // Clock ticks only need to update readback controls at an expiry boundary.
-            if (!clockTick || displayedPresetFresh != fresh || displayedLive != live)
+            if (!clockTick || displayedPresetFresh != fresh || displayedLive != live || previousCpu != previous)
             {
+                previousCpu = previous;
                 displayedPresetFresh = fresh;
                 displayedLive = live;
                 UpdateModeButtons(live, fresh);
@@ -369,6 +403,8 @@ namespace HardwareDeck
 
         void Update(Snapshot value)
         {
+            if (value.XtuRevision.HasValue && value.XtuRevision.Value != CpuPresetReader.Revision)
+                return; // Queued before the preset worker completed.
             MergePreset(value);
             latest = value;
             collectionError = null;
@@ -391,9 +427,7 @@ namespace HardwareDeck
             Text("CpuName", value.CpuName);
             var cpu = value.Cpu ?? new CpuTelemetry();
             Text("CpuFrequency", Display(cpu.FrequencyGHz, " GHz", "0.00"));
-            Text("CpuVoltage", cpu.VoltageVolts.HasValue ? Display(cpu.VoltageVolts, " V", "0.000") : "Unavailable");
             Find<TextBlock>("CpuFrequency").ToolTip = cpu.FrequencySource;
-            Find<TextBlock>("CpuVoltage").ToolTip = cpu.VoltageSource;
             Text("CpuLoad", Display(value.CpuLoad, " %", "0"));
             Text("CpuTemp", Display(temp == null ? null : temp.Value, " °C", "0"));
             Text("CpuTempLabel", temp == null ? "CPU temperature unavailable" : temp.Name);

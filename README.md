@@ -91,10 +91,16 @@ current or clock speed. See [CPU limits](PRESET-CONTROLS.md#live-cpu-limits).
 
 Both CPU and GPU power use `current / limit W`. The CPU limit is the current sustained
 package limit, PL1, and updates after mode changes. The tooltip also shows the short
-boost limit, PL2, so a brief power reading can exceed PL1. Missing or expired limit data
-shows an em dash. On the tested machine, Q/B/P use 170/180/253 W PL1 and 253 W PL2.
+boost limit, PL2, so a brief power reading can exceed PL1. On the tested machine,
+Q/B/P use 170/180/253 W PL1 and 253 W PL2.
 The display always follows actual readback. See [preset controls](PRESET-CONTROLS.md)
 for the full behavior and compatibility limits.
+
+CPU voltage and preset readback run independently in the background. If a read
+fails or stalls, amber **stale** labels identify previous values for up to 15 seconds
+from capture. Missing limits then show an em dash. **XTU stale** means the last OC
+state is historical. The dashboard shows **Unknown** and locks CPU-dependent controls
+until a fresh preset read arrives. Independent Cooling P still requires live thermal data.
 
 ## Data sources
 

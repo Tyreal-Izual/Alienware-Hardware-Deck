@@ -150,7 +150,7 @@ public static class SensorTests
         };
         Check(reader.Read() == null && reader.Status.Contains("TimeoutException"), "A failed sample must not retain an old voltage");
         int readsAfterFailure = voltage.Reads;
-        now = now.AddSeconds(59);
+        now = now.AddSeconds(1);
         Check(reader.Read() == null && voltage.Reads == readsAfterFailure && opens == 1, "Failed voltage sources must back off");
         now = now.AddSeconds(1);
         voltage.Next = () => 1.125m;
@@ -188,6 +188,7 @@ public static class SensorTests
         PresetLifecycleTests.Run();
         StartupInstanceTests.Run();
         CpuLimitsTests.Run();
+        XtuPollerTests.Run();
         return 0;
     }
 }

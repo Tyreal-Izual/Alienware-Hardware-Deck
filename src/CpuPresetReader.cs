@@ -181,6 +181,7 @@ namespace HardwareDeck
         int? lastCooling;
         DateTime lastRead;
         static int revision;
+        internal static int Revision { get { return Thread.VolatileRead(ref revision); } }
         int observedRevision = -1;
         internal static void InvalidateAll()
         {
@@ -189,9 +190,11 @@ namespace HardwareDeck
 
         public CpuPresetReader() : this(null, () => DateTime.UtcNow, Collector.IsAdmin, null, null, null) { }
 
-        internal CpuPresetReader(Func<IXtuPresetReadOnly> open, Func<DateTime> utcNow, bool administrator, OemCpuProfile off, OemCpuProfile on, OemCpuProfile oc2)
+        internal CpuPresetReader(int timeoutMs) : this(null, () => DateTime.UtcNow, Collector.IsAdmin, null, null, null, timeoutMs) { }
+
+        internal CpuPresetReader(Func<IXtuPresetReadOnly> open, Func<DateTime> utcNow, bool administrator, OemCpuProfile off, OemCpuProfile on, OemCpuProfile oc2, int timeoutMs = 650)
         {
-            connection = new XtuConnection<IXtuPresetReadOnly>(open, 650, 8388608, 65536);
+            connection = new XtuConnection<IXtuPresetReadOnly>(open, timeoutMs, 8388608, 65536);
             this.utcNow = utcNow;
             this.administrator = administrator;
             this.off = off;
@@ -215,7 +218,7 @@ namespace HardwareDeck
                     CapturedAt = utcNow().ToString("o"),
                     Detail = "CPU readback is closed"
                 };
-            int currentRevision = Thread.VolatileRead(ref revision);
+            int currentRevision = Revision;
             if (currentRevision != observedRevision)
             {
                 force = true;
@@ -224,7 +227,7 @@ namespace HardwareDeck
 
             var now = utcNow();
             double age = (now - lastRead).TotalSeconds;
-            if (!force && last != null && age >= 0 && age < (last.Readable ? 1 : 10))
+            if (!force && last != null && age >= 0 && age < (last.Readable ? 1 : 2))
                 return last;
             var result = new CpuPresetReading
             {
@@ -276,7 +279,7 @@ namespace HardwareDeck
                 result.Level = null;
                 result.FirmwareStartup = false;
                 result.Limits = null;
-                result.Detail = "CPU verification unavailable: " + error.Message;
+                result.Detail = "CPU verification unavailable (" + error.GetType().Name + "): " + error.Message;
                 connection.Reset();
             }
 
