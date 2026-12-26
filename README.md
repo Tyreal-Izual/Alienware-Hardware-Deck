@@ -20,8 +20,10 @@ or automatic driver installer. AWCC components retain their own configured behav
 
 Windows 10/11 x64, .NET Framework 4.8, and the appropriate installed AWCC/NVIDIA drivers
 are required. Full preset control is validated on the Aurora R16 with an i9-14900KF,
-RTX 4090, and AWCC 6.14.105.0. Other hardware or AWCC versions may have unavailable
-readings or disabled controls; see [validation scope](VERIFICATION.md).
+RTX 4090, and AWCC 6.14.105.0. AWCC 6.15.59.0 passed readback and frontend checks.
+Later 6.x builds undergo the same runtime checks. A frontend incompatibility can
+disable linked presets while leaving **Cooling P** available on verified hardware.
+See [validation scope](VERIFICATION.md).
 
 1. Run **Start-HardwareDeck.cmd** from your normal Windows login. First use builds
    a staged package and requests one UAC approval to configure a dedicated task.
@@ -77,8 +79,9 @@ existing AWCC window; **close AWCC before choosing OC02** so its CPU editor can 
 private desktop. AWCC game or power automation can override manual combinations.
 All changes require a supported installation and live thermal readback.
 
-**Firmware / Startup state** identifies the confirmed boot pattern separately from
-OEM presets. It performs no tuning; manual preset choices keep strict verification.
+Two read-only indicators follow **OC02**. **Firmware / Startup** lights up in green
+when the verified boot pattern matches. **Unknown** lights up in amber when the OC
+state is unrecognized, unavailable or stale. Hover over it for the reason.
 See [preset controls](PRESET-CONTROLS.md) for recognition rules.
 
 The read-only CPU limit strip shows IccMax, favored/other P-core and E-core ratio ceilings,

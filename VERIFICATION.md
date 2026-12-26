@@ -2,6 +2,24 @@
 
 **English** | [简体中文](VERIFICATION.zh-CN.md)
 
+## AWCC 6.15.59.0 compatibility review
+
+On the Aurora R16 / i9-14900KF, the installed frontend had a valid Dell signature.
+The OEM CPU configuration matched the archived 6.14.105.0 file byte for byte.
+The thermal catalog and WMI both exposed Q/B/P (163/160/161). The WMI
+`Thermal_Control` input `arg2` was a scalar UInt32.
+
+Read-only administrator probes before and after the change both returned P/OC01
+and 253/253 W. The previous version check blocked both control paths. With the
+new checks, both were eligible. On a private desktop the dashboard and Performance
+page exposed Quiet, Balanced, Performance and Custom with selection and invoke
+patterns. The CPU overview was identified and the original view restored.
+
+No preset was invoked, no hardware setting was written and no OC02 edit was saved.
+The new-version check covers discovery and eligibility. Switching, failures and
+future-version scenarios were tested with simulated backends. The live switching
+results below refer to the versions specified in those entries.
+
 ## GPU process isolation (2026-11-17)
 
 Windows recorded an NVML access violation in `NvidiaReader.Read` during a driver

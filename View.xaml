@@ -88,6 +88,45 @@
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
+    <Style x:Key="OcStatus" TargetType="Label">
+      <Setter Property="Height" Value="30"/>
+      <Setter Property="Margin" Value="3,0"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="Foreground" Value="#91A4B4"/>
+      <Setter Property="Background" Value="#0D161F"/>
+      <Setter Property="BorderBrush" Value="#243440"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Label">
+        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="1" CornerRadius="6">
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+            <TextBlock x:Name="Mark" Text="●" FontSize="10" VerticalAlignment="Center" Visibility="Collapsed" Margin="0,0,6,0"/>
+            <ContentPresenter VerticalAlignment="Center"/>
+          </StackPanel>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="Tag" Value="Current"><Setter TargetName="Mark" Property="Visibility" Value="Visible"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+      <Style.Triggers>
+        <Trigger Property="Tag" Value="Current">
+          <Setter Property="Background" Value="#17463C"/>
+          <Setter Property="BorderBrush" Value="#50D7B2"/>
+          <Setter Property="Foreground" Value="#D2FFF0"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="UnknownOcStatus" TargetType="Label" BasedOn="{StaticResource OcStatus}">
+      <Style.Triggers>
+        <Trigger Property="Tag" Value="Current">
+          <Setter Property="Background" Value="#3E3421"/>
+          <Setter Property="BorderBrush" Value="#E4B77A"/>
+          <Setter Property="Foreground" Value="#FFE6B3"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
     <Style x:Key="LimitValue" TargetType="TextBlock">
       <Setter Property="FontSize" Value="13"/><Setter Property="FontWeight" Value="Bold"/>
       <Setter Property="Foreground" Value="#9CAEBB"/><Setter Property="Background" Value="#0D161F"/>
@@ -263,6 +302,7 @@
           </DockPanel>
           <Grid Margin="4,0,4,4">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <WrapPanel x:Name="CpuLimitsStrip" VerticalAlignment="Center" Margin="0,0,10,0" AutomationProperties.Name="Read-only CPU limits">
               <StackPanel x:Name="IccLimits" Orientation="Horizontal" Margin="0,0,12,0">
                 <TextBlock Text="IccMax" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0,0,4,0"/>
@@ -298,6 +338,10 @@
             <Button Width="76" MinWidth="62" Height="30" x:Name="CpuOff" Content="Off" Style="{StaticResource ModeButton}" IsEnabled="False"/>
             <Button Width="76" MinWidth="62" Height="30" x:Name="CpuOC01" Content="OC01" Style="{StaticResource ModeButton}" IsEnabled="False"/>
             <Button Width="76" MinWidth="62" Height="30" x:Name="CpuOC02" Content="OC02" Style="{StaticResource ModeButton}" IsEnabled="False"/>
+            <Label x:Name="CpuFirmware" Content="Firmware / Startup" Width="144" Style="{StaticResource OcStatus}"
+                   ToolTip="Read only · Matches the verified R16 startup settings with Balanced cooling."/>
+            <Label x:Name="CpuUnknown" Content="Unknown" Width="94" Style="{StaticResource UnknownOcStatus}"
+                   ToolTip="Read only · Waiting for CPU readback."/>
           </StackPanel>
           </Grid>
           <UniformGrid x:Name="FanPanel" Rows="1"/>

@@ -146,10 +146,21 @@ public static class PresetLifecycleTests
             var cooling = PresetStateFactory.Create(failed, thermal, null);
             Check(cooling.CanSelectPerformanceCooling && !cooling.CanChange && !cooling.PowerVerified,
                 "A real XTU exception leaves only P available with an audited profile and live thermal interface");
-            Check(!PresetStateFactory.Create(failed, thermal, "Unsupported version").CanSelectPerformanceCooling,
-                "Cooling P still requires compatible AWCC");
-            Check(!PresetStateFactory.Create(new CpuPresetReading(), thermal, null).CanSelectPerformanceCooling,
-                "An unverified OEM layout cannot enable P");
+            var offline = PresetStateFactory.Create(failed, thermal, "Unsupported version");
+            Check(offline.CanSelectPerformanceCooling && !offline.CanChange,
+                "Frontend and CPU outages must not disable independently verified P");
+            var layout = PresetStateFactory.Create(new CpuPresetReading { Readable = true }, thermal, null);
+            Check(layout.CanSelectPerformanceCooling && !layout.CanChange,
+                "Unverified CPU layout blocks combined presets while verified WMI remains usable");
+            var verified = new CpuPresetReading { Readable = true, ProfilesVerified = true };
+            Check(PresetStateFactory.Create(verified, thermal, null).CanChange, "Verified CPU, frontend and thermal data allow full control");
+            var noFrontend = PresetStateFactory.Create(verified, thermal, "New AWCC major version");
+            Check(!noFrontend.CanChange && noFrontend.CanSelectPerformanceCooling && noFrontend.Detail.Contains("major"),
+                "Keep the frontend reason visible without disabling thermal control");
+            thermal.CanChange = false;
+            Check(!PresetStateFactory.Create(verified, thermal, null).CanSelectPerformanceCooling,
+                "A missing thermal setter cannot be overridden by compatible CPU or frontend data");
+            thermal.CanChange = true;
             thermal.Presets.Clear();
             Check(!PresetStateFactory.Create(failed, thermal, null).CanSelectPerformanceCooling,
                 "The thermal catalog must explicitly include Performance");

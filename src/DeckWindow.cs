@@ -198,6 +198,15 @@ namespace HardwareDeck
             bool compact = viewport.ActualHeight < 900;
             var dashboard = Find<Grid>("Dashboard");
             dashboard.MinHeight = Math.Max(0, viewport.ActualHeight - (compact ? 24 : 32));
+            // Keep the OC row together when the remaining space is too narrow for a core group.
+            var limits = Find<WrapPanel>("CpuLimitsStrip");
+            int limitsRow = viewport.ActualWidth < 1180 ? 1 : 0;
+            if (Grid.GetRow(limits) != limitsRow)
+            {
+                Grid.SetRow(limits, limitsRow);
+                Grid.SetColumnSpan(limits, limitsRow == 1 ? 2 : 1);
+                limits.Margin = limitsRow == 1 ? new Thickness(0, 6, 0, 0) : new Thickness(0, 0, 10, 0);
+            }
             if (compactLayout == compact)
                 return;
             compactLayout = compact;

@@ -36,6 +36,11 @@ namespace HardwareDeck
 
     public static class ModeCatalog
     {
+        internal static bool SupportsPlatform(string model, string processor)
+        {
+            return model == "Alienware Aurora R16" && processor == "Intel(R) Core(TM) i9-14900KF";
+        }
+
         public static List<ThermalPreset> Parse(string json, IEnumerable<int> supported)
         {
             var allowed = PresetPolicy.CoolingModes.ToDictionary(

@@ -59,6 +59,7 @@ namespace HardwareDeck
         readonly List<int> temperatureIds = new List<int>(), fanIds = new List<int>();
         readonly Dictionary<int, double?> fanMaximums = new Dictionary<int, double?>();
         List<ThermalPreset> presets = new List<ThermalPreset>();
+        string controlIssue;
         readonly Dictionary<string, string> labels;
         DateTime nextProbe = DateTime.MinValue;
         public string Status { get; private set; }
@@ -145,6 +146,7 @@ namespace HardwareDeck
                 }
 
                 presets = ModeCatalog.Load(seen);
+                controlIssue = CheckThermalControl();
                 foreach (int id in fanIds)
                 {
                     fanMaximums[id] = Values.Range(Query(9, id), 1, 30000);
@@ -165,6 +167,31 @@ namespace HardwareDeck
             {
                 Reset("AWCC unavailable · " + ex.GetType().Name);
             }
+        }
+
+        // Verify the local write contract without invoking the setter. Keep
+        // temperature and fan monitoring available when control is unsupported.
+        string CheckThermalControl()
+        {
+            if (!Collector.IsAdmin)
+                return "Enable sensors for cooling control";
+            if (!Collector.SupportedPlatform)
+                return "Cooling control requires the verified R16 / i9-14900KF platform";
+            if (presets.Count == 0)
+                return "No matching AWCC and firmware cooling profiles";
+            try
+            {
+                using (var input = device.GetMethodParameters("Thermal_Control"))
+                {
+                    var argument = input == null ? null : input.Properties["arg2"];
+                    if (argument != null && argument.Type == CimType.UInt32 && !argument.IsArray)
+                        return null;
+                }
+            }
+            catch (ManagementException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.Runtime.InteropServices.COMException) { }
+            return "AWCC thermal control interface unavailable or changed";
         }
 
         void Reset(string message)
@@ -189,6 +216,7 @@ namespace HardwareDeck
             if (device != null)
                 device.Dispose();
             device = null;
+            presets.Clear();
         }
 
         string Label(string id, string fallback)
@@ -263,8 +291,9 @@ namespace HardwareDeck
                 CurrentId = current,
                 CurrentName = preset != null ? preset.Name : current == 0 ? "Custom" : current.HasValue ? "Unknown mode " + current : "Disconnected",
                 Presets = presets.ToList(),
-                CanChange = device != null && Collector.IsAdmin && presets.Count > 0 && current.HasValue,
-                Detail = "Standard firmware presets only. AWCC automation may override the selected mode."
+                CanChange = device != null && controlIssue == null && current.HasValue,
+                Detail = device == null ? Status : controlIssue ?? (!current.HasValue ? "No thermal mode readback" :
+                    "Standard firmware presets only. AWCC automation may override the selected mode.")
             };
         }
 
@@ -281,8 +310,8 @@ namespace HardwareDeck
                     throw new InvalidOperationException("Connected AWCC sensors and administrator access are required");
                 uint argument = ModeCatalog.ControlArgument(mode, presets);
                 var before = ReadMode();
-                if (!before.CurrentId.HasValue)
-                    throw new InvalidOperationException("Cannot read the current mode; no changes made");
+                if (!before.CanChange)
+                    throw new InvalidOperationException(before.Detail);
                 if (before.CurrentId == mode)
                     return new ModeResult
                     {

@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- Check AWCC 6.x frontend capabilities at runtime starting with 6.14.105.0.
+  Verify independent Cooling P through platform, firmware and thermal profile checks.
+- Show read-only Firmware / Startup and Unknown indicators next to OC02, including when controls are locked.
 - Allow Cooling P at any OC level, including unknown, firmware startup and unavailable XTU
   readings. Verify cooling independently and retain all Q/B, main preset and OC guards.
 - Reuse chart controls across samples and redraw axes only when the plot size or scale changes.

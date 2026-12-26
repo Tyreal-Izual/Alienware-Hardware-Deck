@@ -61,8 +61,9 @@ for an already verified combination perform no write.
 
 **Cooling P** works even when the CPU preset is unknown, stale or unreadable.
 The dashboard still requires live thermal data and locks all controls during a request.
-The worker checks administrator access, the supported AWCC version, the installed OEM
-profile layout, current WMI mode and discovered P support. It skips the write when P
+The worker checks administrator access, the R16 / i9-14900KF identity reported by
+Windows, the WMI control method, current mode and discovered P support in both
+firmware and AWCC thermal profiles. It skips the write when P
 is already active. Otherwise it sends only the allowlisted P command, without launching
 AWCC or selecting any CPU profile. A rejected write is reported without a retry.
 
@@ -208,9 +209,11 @@ manual cooling choice. HardwareDeck displays the actual combined readback.
   mode is not paired with the previous mode's cached CPU state. The readback interface exposes no tuning
   setter, SDK initialization, driver installation or voltage-write operation.
 
-The initial compatibility scope is the audited R16 / i9-14900KF OEM layout and AWCC
-6.14.105.0. Administrator access is required for CPU and firmware readback. Other
-models, unsupported AWCC versions and missing thermal readback disable or reject control.
+The audited hardware scope remains the R16 / i9-14900KF. Administrator access is
+required for CPU and firmware readback. AWCC frontend automation accepts 6.x from
+6.14.105.0 subject to live UI checks. An unknown major version, changed product or
+unavailable frontend blocks AWCC actions. Explicit Cooling P stays independent of
+frontend version and OC profile availability. Missing thermal readback blocks all changes.
 
 The verifier checks runtime CPU targets and cooling, not stability under load or
 every firmware parameter. It does not automatically reboot or accept AWCC warning

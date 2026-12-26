@@ -28,20 +28,40 @@ namespace HardwareDeck
                 {
                     if (DateTime.UtcNow >= nextAvailabilityCheck)
                     {
-                        try
-                        {
-                            availabilityIssue = !File.Exists(Executable) ? "AWCC is not installed" : FileVersionInfo.GetVersionInfo(Executable).FileVersion != "6.14.105.0" ? "This AWCC version needs a background-control compatibility check" : null;
-                        }
-                        catch
-                        {
-                            availabilityIssue = "AWCC installation could not be verified";
-                        }
-
+                        availabilityIssue = CheckInstallation();
                         nextAvailabilityCheck = DateTime.UtcNow.AddSeconds(30);
                     }
 
                     return availabilityIssue;
                 }
+            }
+        }
+
+        // This is only the frontend preflight. The live UI contract is checked
+        // again in the worker before it can apply a profile.
+        internal static string FrontendIssue(string product, string fileVersion)
+        {
+            Version version;
+            if (product != "Alienware Command Center" || !Version.TryParse(fileVersion, out version) ||
+                version.Revision < 0)
+                return "AWCC product or version could not be verified";
+            if (version.Major != 6 || version < new Version(6, 14, 105, 0))
+                return "AWCC " + version + " needs a frontend compatibility check";
+            return null;
+        }
+
+        static string CheckInstallation()
+        {
+            try
+            {
+                if (!File.Exists(Executable))
+                    return "AWCC frontend is not installed";
+                var info = FileVersionInfo.GetVersionInfo(Executable);
+                return FrontendIssue(info.ProductName, info.FileVersion);
+            }
+            catch
+            {
+                return "AWCC installation could not be verified";
             }
         }
 
@@ -65,7 +85,7 @@ namespace HardwareDeck
             ApplyNamed(PresetPolicy.Name(preset), beforeInvoke);
         }
 
-        void ApplyNamed(string name, Action beforeInvoke)
+        AutomationElement FindPresetList()
         {
             EnsureFrontend();
             var timer = Stopwatch.StartNew();
@@ -82,9 +102,13 @@ namespace HardwareDeck
                     {
                         var root = AutomationElement.FromHandle(window);
                         var lists = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "PredefinedProfilesList"));
+                        if (lists.Count > 1)
+                            throw new InvalidOperationException("AWCC exposed multiple preset lists");
                         if (lists.Count == 1)
                         {
                             list = lists[0];
+                            if (list.Current.ControlType != ControlType.List || list.Current.ProcessId != frontend.Id)
+                                throw new InvalidOperationException("AWCC preset list identity changed");
                             break;
                         }
 
@@ -92,7 +116,7 @@ namespace HardwareDeck
                         // contain unsaved edits. Only our isolated frontend is navigated.
                         if (!hidden)
                             throw new InvalidOperationException("AWCC needs its Dashboard or Performance page open");
-                        var dashboard = root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "DASHBOARD"));
+                        var dashboard = Find(root, AutomationElement.AutomationIdProperty, "DASHBOARD", ControlType.ListItem);
                         object selection;
                         if (dashboard != null && dashboard.TryGetCurrentPattern(SelectionItemPattern.Pattern, out selection))
                             ((SelectionItemPattern)selection).Select();
@@ -107,6 +131,37 @@ namespace HardwareDeck
 
             if (list == null)
                 throw new InvalidOperationException("AWCC preset controls did not become available in the background");
+            return list;
+        }
+
+        internal static bool HasPresetLayout(string[] names, string target)
+        {
+            return names != null && PresetPolicy.CoolingModes.All(id =>
+                names.Count(name => name == PresetPolicy.Name(id)) == 1) &&
+                (target == "Custom" ? names.Count(name => name == target) == 1 :
+                    PresetPolicy.CoolingModes.Any(id => PresetPolicy.Name(id) == target));
+        }
+
+        AutomationElement RequirePresetItem(AutomationElement list, string name)
+        {
+            var items = list.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem))
+                .Cast<AutomationElement>().ToArray();
+            var names = items.Select(candidate => candidate.Current.Name).ToArray();
+            if (!HasPresetLayout(names, name))
+                throw new InvalidOperationException("AWCC preset layout changed or is ambiguous");
+            var item = items[Array.IndexOf(names, name)];
+            if (item.Current.ProcessId != frontend.Id || !item.Current.IsEnabled)
+                throw new InvalidOperationException(name + " is unavailable in AWCC");
+            object pattern;
+            if (!item.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern) ||
+                !item.TryGetCurrentPattern(InvokePattern.Pattern, out pattern))
+                throw new InvalidOperationException("AWCC preset selection or click action is unavailable");
+            return item;
+        }
+
+        void ApplyNamed(string name, Action beforeInvoke)
+        {
+            var list = FindPresetList();
             if (!hidden)
             {
                 object wp;
@@ -122,24 +177,18 @@ namespace HardwareDeck
                     throw new InvalidOperationException("AWCC must stay minimized");
             }
 
-            var items = list.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem));
-            var targets = items.Cast<AutomationElement>().Where(x => x.Current.Name == name).ToArray();
-            if (targets.Length != 1 || !targets[0].Current.IsEnabled)
-                throw new InvalidOperationException(name + " is unavailable in AWCC");
-            object selected, invoke;
-            if (!targets[0].TryGetCurrentPattern(SelectionItemPattern.Pattern, out selected))
-                throw new InvalidOperationException("AWCC selection readback is unavailable");
+            RequirePresetItem(list, name);
             ThrowIfStopping();
             if (beforeInvoke != null)
                 beforeInvoke();
-            if (((SelectionItemPattern)selected).Current.IsSelected)
+            // A cooling change can refresh the list while the callback runs.
+            var item = RequirePresetItem(list, name);
+            if (((SelectionItemPattern)item.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected)
                 return; // Hardware verifier still decides success.
-            if (!targets[0].TryGetCurrentPattern(InvokePattern.Pattern, out invoke))
-                throw new InvalidOperationException("AWCC's preset click action is unavailable");
             ThrowIfStopping();
             try
             {
-                ((InvokePattern)invoke).Invoke();
+                Invoke(item);
             }
             finally
             {
@@ -152,7 +201,7 @@ namespace HardwareDeck
 
         // OC02 is only exposed by AWCC's native Custom CPU editor. The private
         // frontend avoids touching a user's unsaved settings or showing popups.
-        internal void ApplyOc02(Action requirePerformance, Action settlePerformance)
+        internal void ApplyOc02(Action beforeCustom, Action requirePerformance, Action settlePerformance)
         {
             EnsureFrontend();
             if (!hidden)
@@ -164,7 +213,7 @@ namespace HardwareDeck
                 if (window == IntPtr.Zero)
                     return false;
                 root = AutomationElement.FromHandle(window);
-                var menu = Find(root, AutomationElement.AutomationIdProperty, "PERFORMANCE");
+                var menu = Find(root, AutomationElement.AutomationIdProperty, "PERFORMANCE", ControlType.ListItem);
                 if (menu == null)
                     return false;
                 ((SelectionItemPattern)menu.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
@@ -176,7 +225,7 @@ namespace HardwareDeck
             {
                 WaitForUi(delegate
                 {
-                    toggle = Find(root, AutomationElement.AutomationIdProperty, "_performanceThermalToggle");
+                    toggle = Find(root, AutomationElement.AutomationIdProperty, "_performanceThermalToggle", ControlType.Button);
                     return toggle != null;
                 }, 10000, "AWCC performance view is unavailable");
                 var view = (TogglePattern)toggle.GetCurrentPattern(TogglePattern.Pattern);
@@ -185,12 +234,14 @@ namespace HardwareDeck
                     view.Toggle();
                 else if (toggle.Current.Name != "THERMAL")
                     throw new InvalidOperationException("AWCC performance view changed");
-                ApplyNamed("Custom", requirePerformance);
                 AutomationElement cpu = null, advanced = null;
+                WaitForUi(() => Find(root, AutomationElement.NameProperty, "Cpu Overview", ControlType.Group) != null,
+                    5000, "AWCC CPU overview is unavailable");
+                ApplyNamed("Custom", beforeCustom);
                 WaitForUi(delegate
                 {
-                    cpu = root.FindFirst(TreeScope.Descendants, new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Group), new PropertyCondition(AutomationElement.NameProperty, "Cpu Overview")));
-                    advanced = cpu == null ? null : Find(cpu, AutomationElement.AutomationIdProperty, "AdvancedViewButton");
+                    cpu = Find(root, AutomationElement.NameProperty, "Cpu Overview", ControlType.Group);
+                    advanced = cpu == null ? null : Find(cpu, AutomationElement.AutomationIdProperty, "AdvancedViewButton", ControlType.Button);
                     return advanced != null && advanced.Current.IsEnabled;
                 }, 10000, "AWCC CPU editor is unavailable");
                 Invoke(advanced);
@@ -198,7 +249,7 @@ namespace HardwareDeck
                 AutomationElement combo = null;
                 WaitForUi(delegate
                 {
-                    combo = Find(cpu, AutomationElement.NameProperty, "Custom Presets");
+                    combo = Find(cpu, AutomationElement.NameProperty, "Custom Presets", ControlType.ComboBox);
                     return combo != null && combo.Current.IsEnabled;
                 }, 5000, "AWCC CPU preset selector is unavailable");
                 var expand = (ExpandCollapsePattern)combo.GetCurrentPattern(ExpandCollapsePattern.Pattern);
@@ -206,7 +257,7 @@ namespace HardwareDeck
                 AutomationElement choice = null;
                 WaitForUi(delegate
                 {
-                    choice = Find(combo, AutomationElement.NameProperty, "OC2");
+                    choice = Find(combo, AutomationElement.NameProperty, "OC2", ControlType.ListItem);
                     return choice != null && choice.Current.IsEnabled;
                 }, 5000, "AWCC does not expose the OC2 preset");
                 ((SelectionItemPattern)choice.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
@@ -214,7 +265,7 @@ namespace HardwareDeck
                 AutomationElement save = null;
                 WaitForUi(delegate
                 {
-                    save = Find(cpu, AutomationElement.AutomationIdProperty, "_saveButton");
+                    save = Find(cpu, AutomationElement.AutomationIdProperty, "_saveButton", ControlType.Button);
                     return save != null && save.Current.Name == "SAVE";
                 }, 5000, "AWCC did not accept the predefined OC2 selection");
                 requirePerformance();
@@ -240,9 +291,15 @@ namespace HardwareDeck
             }
         }
 
-        static AutomationElement Find(AutomationElement root, AutomationProperty property, string value)
+        AutomationElement Find(AutomationElement root, AutomationProperty property, string value, ControlType type)
         {
-            return root.FindFirst(TreeScope.Descendants, new PropertyCondition(property, value));
+            var matches = root.FindAll(TreeScope.Descendants, new AndCondition(
+                new PropertyCondition(property, value), new PropertyCondition(AutomationElement.ControlTypeProperty, type)));
+            if (matches.Count == 0)
+                return null;
+            if (matches.Count != 1 || matches[0].Current.ProcessId != frontend.Id)
+                throw new InvalidOperationException("AWCC control identity changed: " + value);
+            return matches[0];
         }
 
         static void Invoke(AutomationElement element)
@@ -277,10 +334,9 @@ namespace HardwareDeck
             ThrowIfStopping();
             if (frontend != null && !frontend.HasExited)
                 return;
-            if (!File.Exists(Executable))
-                throw new InvalidOperationException("AWCC is not installed");
-            if (FileVersionInfo.GetVersionInfo(Executable).FileVersion != "6.14.105.0")
-                throw new InvalidOperationException("This AWCC version needs a background-control compatibility check");
+            var issue = CheckInstallation();
+            if (issue != null)
+                throw new InvalidOperationException(issue);
             var candidates = new List<Process>();
             foreach (var process in Process.GetProcessesByName("AWCC"))
             {

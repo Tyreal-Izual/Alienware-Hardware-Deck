@@ -138,9 +138,9 @@ namespace HardwareDeck
     {
         PresetState Read();
         PresetState ReadCooling();
-        void ApplyAwcc(int preset);
+        void ApplyAwcc(int preset, Action beforeInvoke);
         void ApplyCooling(int cooling);
-        void ApplyOc02();
+        void ApplyOc02(Action beforeCustom);
         void Pause();
     }
 
@@ -152,6 +152,7 @@ namespace HardwareDeck
         internal static PresetResult Execute(PresetRequest request, IPresetBackend backend)
         {
             PresetTarget target = null;
+            bool changeStarted = false;
             try
             {
                 var before = PresetPolicy.IsPerformanceCooling(request) ? backend.ReadCooling() : backend.Read();
@@ -188,19 +189,27 @@ namespace HardwareDeck
                         var fresh = backend.Read();
                         if (!fresh.CpuReadable || fresh.Cooling != PresetPolicy.Performance)
                             throw new InvalidOperationException("OC02 requires fresh Performance cooling readback");
-                        backend.ApplyOc02();
+                        backend.ApplyOc02(() => changeStarted = true);
                     }
                 }
                 else if (target.Cpu == 1)
                 {
-                    // Establish adequate cooling before asking AWCC to enable OC.
-                    if (before.Cooling != PresetPolicy.Performance)
-                        backend.ApplyCooling(PresetPolicy.Performance);
-                    backend.ApplyAwcc(PresetPolicy.Performance);
+                    // Validate AWCC's live controls before touching cooling, then
+                    // ensure P immediately before the frontend can enable OC.
+                    backend.ApplyAwcc(PresetPolicy.Performance, delegate
+                    {
+                        var thermal = backend.ReadCooling();
+                        if (!thermal.CanSelectPerformanceCooling)
+                            throw new InvalidOperationException("Performance cooling is unavailable");
+                        changeStarted = true;
+                        if (thermal.Cooling != PresetPolicy.Performance)
+                            backend.ApplyCooling(PresetPolicy.Performance);
+                    });
                 }
                 else if (request.Kind == "preset" || target.Cooling != PresetPolicy.Performance || before.Cpu != 0)
                 {
-                    backend.ApplyAwcc(target.Cooling == PresetPolicy.Performance ? PresetPolicy.Balanced : target.Cooling);
+                    backend.ApplyAwcc(target.Cooling == PresetPolicy.Performance ? PresetPolicy.Balanced : target.Cooling,
+                        () => changeStarted = true);
                 }
 
                 var actual = PresetReadback.WaitFor(backend, s => s.CpuReadable && s.Cpu == target.Cpu);
@@ -210,6 +219,7 @@ namespace HardwareDeck
                 {
                     if (target.Cooling != PresetPolicy.Performance && actual.Cpu != 0)
                         throw new InvalidOperationException("CPU Off must be verified before reducing cooling");
+                    changeStarted = true;
                     backend.ApplyCooling(target.Cooling);
                 }
 
@@ -229,7 +239,7 @@ namespace HardwareDeck
                 try
                 {
                     actual = backend.Read();
-                    if (target != null && target.Cpu.HasValue && (!actual.CpuReadable || actual.Cpu != 0) && actual.Cooling.HasValue && actual.Cooling != PresetPolicy.Performance)
+                    if (changeStarted && (!actual.CpuReadable || actual.Cpu != 0) && actual.Cooling.HasValue && actual.Cooling != PresetPolicy.Performance)
                     {
                         backend.ApplyCooling(PresetPolicy.Performance);
                         actual = backend.Read();

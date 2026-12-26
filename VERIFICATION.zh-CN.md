@@ -2,6 +2,20 @@
 
 [English](VERIFICATION.md) | **简体中文**
 
+## AWCC 6.15.59.0 兼容性复核
+
+本机 Aurora R16／i9-14900KF 的 AWCC 前端具有有效的 Dell 签名。
+OEM CPU 配置与归档的 6.14.105.0 版本文件逐字节相同。
+散热配置和 WMI 均提供 Q/B/P（163/160/161）。WMI 的 `Thermal_Control`
+输入参数 `arg2` 为 UInt32 标量。
+
+更新前后的管理员只读探针均读回 P/OC01 和 253/253 W。旧版版本检查禁用了两条控制路径，
+新版检查下两者均可用。在私有桌面上，Dashboard 和 Performance 页均提供 Quiet、
+Balanced、Performance、Custom，支持选中状态读取和调用。已识别 CPU 概览并恢复原显示页。
+
+本次未调用预设、写入硬件设置或保存 OC02 编辑。新版实机验证覆盖接口发现和控制可用性。
+切换、异常处理和未来版本情形通过模拟后端测试。下文的实机切换结果对应各条目注明的版本。
+
 ## GPU 进程隔离（2026-11-17）
 
 Windows 在 2026-11-15 的驱动安装期间记录到 `NvidiaReader.Read` 中的 NVML 访问冲突。

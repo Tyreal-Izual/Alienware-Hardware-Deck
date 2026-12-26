@@ -99,11 +99,13 @@ namespace HardwareDeck
             bool thermalReady = live && state != null && mode != null && mode.CanChange && mode.CurrentId.HasValue && !modeBusy;
             bool enabled = thermalReady && fresh && state.CanChange && state.CpuReadable;
             bool allowP = thermalReady && state.CanSelectPerformanceCooling && state.Cooling.HasValue;
-            bool conflict = fresh && state.Cpu > 0 && state.Cooling != PresetPolicy.Performance;
+            int? cpu = fresh && state.CpuReadable ? state.Cpu : null;
+            bool conflict = cpu > 0 && state.Cooling != PresetPolicy.Performance;
             bool firmware = fresh && state.CpuReadable && !state.Cpu.HasValue && state.PowerVerified &&
                 state.Cooling == PresetPolicy.Balanced && state.FirmwareStartup;
+            bool unknown = !firmware && cpu != 0 && cpu != 1 && cpu != 2;
             Text("ModeCurrent", !fresh || !state.CpuReadable || !state.PowerVerified ? "Unverified" : conflict ? "Conflict" :
-                firmware ? "Firmware / Startup state" : !state.Cpu.HasValue ? "OC unknown" :
+                firmware ? "Firmware / Startup state" : unknown ? "OC unknown" :
                 state.LinkedPreset.HasValue ? "Linked" : "Independent");
             Find<TextBlock>("ModeCurrent").ToolTip = state == null ? "Waiting for CPU and cooling readback" : state.Detail;
             foreach (int id in PresetPolicy.CoolingModes)
@@ -118,9 +120,15 @@ namespace HardwareDeck
                     name + " cooling · CPU OC switches Off first");
             }
 
-            SetPresetButton("CpuOff", "Off", enabled && state.Cooling.HasValue && PresetPolicy.IsCooling(state.Cooling.Value), fresh && state.CpuReadable && state.Cpu == 0, "cpu", 0, "OC Off · Retain cooling and its BIOS power policy");
-            SetPresetButton("CpuOC01", "OC01", enabled && state.Cooling == PresetPolicy.Performance, fresh && state.CpuReadable && state.Cpu == 1, "cpu", 1, "CPU OC01 requires Performance cooling");
-            SetPresetButton("CpuOC02", "OC02", enabled && state.Cooling == PresetPolicy.Performance, fresh && state.CpuReadable && state.Cpu == 2, "cpu", 2, "CPU OC02 · Manual only · Requires Performance cooling");
+            SetPresetButton("CpuOff", "Off", enabled && state.Cooling.HasValue && PresetPolicy.IsCooling(state.Cooling.Value), cpu == 0, "cpu", 0, "OC Off · Retain cooling and its BIOS power policy");
+            SetPresetButton("CpuOC01", "OC01", enabled && state.Cooling == PresetPolicy.Performance, cpu == 1, "cpu", 1, "CPU OC01 requires Performance cooling");
+            SetPresetButton("CpuOC02", "OC02", enabled && state.Cooling == PresetPolicy.Performance, cpu == 2, "cpu", 2, "CPU OC02 · Manual only · Requires Performance cooling");
+            SetOcStatus("CpuFirmware", firmware);
+            SetOcStatus("CpuUnknown", unknown);
+            Find<Label>("CpuUnknown").ToolTip = !unknown ? "Read only · Shown when the OC state cannot be identified." :
+                !fresh ? "Read only · Waiting for fresh CPU readback." :
+                !state.CpuReadable ? "Read only · CPU settings cannot be read." :
+                "Read only · CPU settings do not match a recognized OC or startup state.";
             if (modeBusy)
                 return;
             string notice;
@@ -128,6 +136,8 @@ namespace HardwareDeck
                 notice = "Waiting for fresh CPU and cooling readback";
             else if (presetFailed && presetNotice != null)
                 notice = presetNotice;
+            else if (fresh && state.CpuReadable && !state.CanChange && allowP)
+                notice = state.Detail + " · Cooling P available";
             else if (state.Cooling == PresetPolicy.Performance && state.CanSelectPerformanceCooling &&
                 (!fresh || !state.CpuReadable || !state.Cpu.HasValue || !state.PowerVerified))
             {
@@ -146,6 +156,13 @@ namespace HardwareDeck
             else
                 notice = presetNotice ?? (firmware || !state.Cpu.HasValue || !state.PowerVerified ? state.Detail : "OC and cooling verified");
             Text("ModeNotice", notice);
+        }
+
+        void SetOcStatus(string name, bool current)
+        {
+            var label = Find<Label>(name);
+            label.Tag = current ? "Current" : null;
+            System.Windows.Automation.AutomationProperties.SetItemStatus(label, current ? "Current" : "Inactive");
         }
 
         void SetPresetButton(string control, string label, bool enabled, bool current, string kind, int value, string hint)

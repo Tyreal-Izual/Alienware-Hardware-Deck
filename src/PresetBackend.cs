@@ -24,21 +24,24 @@ namespace HardwareDeck
         public PresetState ReadCooling()
         {
             // The P command and its four WMI confirmations never wait for XTU.
-            cpu.RequireProfiles();
             var mode = thermal.ReadMode();
             return new PresetState
             {
                 Cooling = mode.CurrentId,
-                CanSelectPerformanceCooling = PresetStateFactory.SupportsPerformance(mode, AwccPresetBridge.AvailabilityIssue)
+                CanSelectPerformanceCooling = PresetStateFactory.SupportsPerformance(mode)
             };
         }
 
-        public void ApplyAwcc(int preset)
+        public void ApplyAwcc(int preset, Action beforeInvoke)
         {
+            var mode = thermal.ReadMode();
+            if (!mode.CanChange || !mode.Presets.Any(p => p.Id == preset))
+                throw new InvalidOperationException("Requested cooling profile is unavailable");
             bridge.Apply(preset, delegate
             {
-                if (preset == PresetPolicy.Performance && thermal.ReadMode().CurrentId != PresetPolicy.Performance)
-                    ApplyCooling(PresetPolicy.Performance);
+                if (!Read().CanChange)
+                    throw new InvalidOperationException("CPU or cooling readback expired while opening AWCC");
+                beforeInvoke();
             });
         }
 
@@ -50,17 +53,21 @@ namespace HardwareDeck
                 throw new InvalidOperationException(result.Message);
         }
 
-        public void ApplyOc02()
+        public void ApplyOc02(Action beforeCustom)
         {
             Action requirePerformance = delegate
             {
                 AwccPresetBridge.ThrowIfStopping();
                 var state = Read();
-                if (!state.CpuReadable || state.Cooling != PresetPolicy.Performance)
+                if (!state.CanChange || !state.CanSelectPerformanceCooling || state.Cooling != PresetPolicy.Performance)
                     throw new InvalidOperationException("OC02 requires fresh Performance cooling readback");
             };
             requirePerformance();
-            bridge.ApplyOc02(requirePerformance, delegate
+            bridge.ApplyOc02(delegate
+            {
+                requirePerformance();
+                beforeCustom();
+            }, requirePerformance, delegate
             {
                 // Entering Custom also applies its saved thermal policy. Reassert
                 // and verify P before saving the explicitly requested CPU OC2.
@@ -87,9 +94,9 @@ namespace HardwareDeck
 
     internal static class PresetStateFactory
     {
-        internal static bool SupportsPerformance(ThermalModeState thermal, string unavailable)
+        internal static bool SupportsPerformance(ThermalModeState thermal)
         {
-            return unavailable == null && thermal.CanChange && thermal.CurrentId.HasValue &&
+            return thermal.CanChange && thermal.CurrentId.HasValue &&
                 thermal.Presets != null && thermal.Presets.Any(p => p.Id == PresetPolicy.Performance);
         }
 
@@ -102,10 +109,10 @@ namespace HardwareDeck
         {
             bool power = cpu.Readable && CoolingPowerPolicy.Matches(thermal.CurrentId, cpu.PowerLimitWatts, cpu.ShortPowerLimitWatts);
             string detail;
-            if (!cpu.Readable)
+            if (!thermal.CanChange)
+                detail = thermal.Detail;
+            else if (!cpu.Readable || !cpu.ProfilesVerified)
                 detail = cpu.Detail;
-            else if (!thermal.CanChange)
-                detail = "Cooling readback unavailable · " + thermal.Detail;
             else if (unavailable != null)
                 detail = unavailable;
             else if (!power)
@@ -125,8 +132,8 @@ namespace HardwareDeck
                 PowerLimitWatts = cpu.PowerLimitWatts,
                 ShortPowerLimitWatts = cpu.ShortPowerLimitWatts,
                 PowerVerified = power,
-                CanChange = cpu.Readable && thermal.CanChange && unavailable == null,
-                CanSelectPerformanceCooling = cpu.ProfilesVerified && SupportsPerformance(thermal, unavailable),
+                CanChange = cpu.ProfilesVerified && cpu.Readable && thermal.CanChange && thermal.CurrentId.HasValue && unavailable == null,
+                CanSelectPerformanceCooling = SupportsPerformance(thermal),
                 Detail = detail
             };
         }

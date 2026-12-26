@@ -40,6 +40,7 @@ public static class PresetTests
     {
         public PresetState State;
         public bool FailCpu, OverrideCooling, FailPower, FailCoolingWrite, LateOverride;
+        public bool IncompatibleFrontend;
         public int Reads, CoolingReads;
         public List<string> Calls = new List<string>();
         public PresetState ReadCooling()
@@ -62,8 +63,11 @@ public static class PresetTests
             return State;
         }
 
-        public void ApplyAwcc(int mode)
+        public void ApplyAwcc(int mode, Action beforeInvoke)
         {
+            if (IncompatibleFrontend)
+                throw new InvalidOperationException("AWCC preset layout changed");
+            beforeInvoke();
             Calls.Add("preset:" + mode);
             State.Cooling = mode;
             if (!FailCpu)
@@ -73,8 +77,11 @@ public static class PresetTests
             }
         }
 
-        public void ApplyOc02()
+        public void ApplyOc02(Action beforeCustom)
         {
+            if (IncompatibleFrontend)
+                throw new InvalidOperationException("Custom editor unavailable");
+            beforeCustom();
             Calls.Add("cpu:2");
             if (!FailCpu)
             {
@@ -153,8 +160,41 @@ public static class PresetTests
         }
     }
 
+    static void TestCompatibility()
+    {
+        const string product = "Alienware Command Center";
+        foreach (string version in new[] { "6.14.105.0", "6.15.59.0", "6.15.60.1", "6.16.0.0" })
+            Check(AwccPresetBridge.FrontendIssue(product, version) == null, "Eligible for runtime UI checks: " + version);
+        foreach (string version in new[] { null, "", "unknown", "6.15", "6.15.59", "6.14.99.0", "5.99.0.0", "7.0.0.0" })
+            Check(AwccPresetBridge.FrontendIssue(product, version) != null, "Reject unsupported frontend: " + version);
+        Check(AwccPresetBridge.FrontendIssue("Other", "6.15.59.0") != null, "Reject an unexpected frontend product");
+        var standard = new[] { "Quiet", "Balanced", "Performance" };
+        Check(AwccPresetBridge.HasPresetLayout(standard, "Balanced") &&
+            !AwccPresetBridge.HasPresetLayout(standard, "Custom"), "Custom availability is separate from the three main presets");
+        Check(AwccPresetBridge.HasPresetLayout(new[] { "Custom", "Performance", "Balanced", "Quiet" }, "Custom"),
+            "Use unique names independent of the list order");
+        Check(!AwccPresetBridge.HasPresetLayout(new[] { "Quiet", "Balanced", "Performance", "Performance" }, "Performance") &&
+            !AwccPresetBridge.HasPresetLayout(new[] { "Quiet", "Balanced", "Fast" }, "Performance") &&
+            !AwccPresetBridge.HasPresetLayout(standard, "Fast"), "Duplicate or renamed preset controls fail closed");
+        foreach (int? cpu in new int?[] { 0, null })
+        {
+            var incompatible = new Fake { State = State(160, cpu), IncompatibleFrontend = true };
+            var result = PresetTransaction.Execute(Request("preset", 161), incompatible);
+            Check(!result.Success && incompatible.Calls.Count == 0 && incompatible.State.Cooling == 160,
+                "A changed frontend must fail before any preparatory or recovery write");
+            incompatible.State.CanChange = false;
+            Check(PresetTransaction.Execute(Request("cooling", 161), incompatible).Success &&
+                incompatible.Calls.SequenceEqual(new[] { "cooling:161" }), "Explicit Cooling P needs no frontend");
+        }
+        var missingP = new Fake { State = State(160, 0) };
+        missingP.State.CanSelectPerformanceCooling = false;
+        Check(!PresetTransaction.Execute(Request("preset", 161), missingP).Success && missingP.Calls.Count == 0,
+            "Performance OC cannot start without P support");
+    }
+
     public static void Run()
     {
+        TestCompatibility();
         TestCoolingOnly();
         var settling = new Fake { State = State(161, 1) };
         int reads = 0;

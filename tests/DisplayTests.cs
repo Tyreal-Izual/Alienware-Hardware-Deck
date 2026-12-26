@@ -259,12 +259,27 @@ public static class DisplayTests
             "New GPU frames restore readings without restarting the window");
     }
 
+    static void CheckOcStatus(Window window, string expected)
+    {
+        var current = new[] { "CpuOff", "CpuOC01", "CpuOC02", "CpuFirmware", "CpuUnknown" }
+            .Where(id => (string)((FrameworkElement)window.FindName(id)).Tag == "Current");
+        Check(current.SequenceEqual(new[] { expected }), "Only " + expected + " is the current OC state");
+    }
+
     static void TestFirmwareState(DeckWindow deck, Window window)
     {
         var stateLabel = (TextBlock)window.FindName("ModeCurrent");
         var request = typeof(DeckWindow).GetField("pendingRequest", Private);
         var sample = FirmwareFixture();
         Call(deck, "Update", sample);
+        CheckOcStatus(window, "CpuFirmware");
+        foreach (string name in new[] { "CpuFirmware", "CpuUnknown" })
+        {
+            var label = (Label)window.FindName(name);
+            Check(!label.Focusable && !label.IsTabStop && label.Target == null &&
+                System.Windows.Automation.AutomationProperties.GetItemStatus(label) ==
+                (name == "CpuFirmware" ? "Current" : "Inactive"), name + " is a read-only status");
+        }
         Check(stateLabel.Text == "Firmware / Startup state", "Confirmed startup state has its own neutral label");
         Check(new[] { "ModeQuiet", "ModeBalanced", "ModePerformance", "CpuOff", "CpuOC01", "CpuOC02" }
             .All(name => ((Button)window.FindName(name)).Tag == null), "Firmware must not highlight an OEM CPU or linked preset");
@@ -282,20 +297,24 @@ public static class DisplayTests
         sample.Preset.PowerVerified = false;
         Call(deck, "Update", sample);
         Check(stateLabel.Text == "Unverified", "A power mismatch takes precedence over the firmware marker");
+        CheckOcStatus(window, "CpuUnknown");
         sample = FirmwareFixture();
         Call(deck, "Update", sample);
         typeof(DeckWindow).GetField("lastUpdate", Private).SetValue(deck, DateTime.UtcNow.AddSeconds(-30));
         Call(deck, "UpdateStatus");
         Check(stateLabel.Text == "Unverified", "Stale firmware readback cannot retain the startup label");
+        CheckOcStatus(window, "CpuUnknown");
         sample = Fixture();
         Call(deck, "CompletePreset", new PresetResult { Success = true, Message = "Verified Off", Actual = sample.Preset });
         Call(deck, "Update", sample);
         Check(stateLabel.Text == "Linked" && (string)((Button)window.FindName("CpuOff")).Tag == "Current",
             "Verified manual preset completion replaces firmware classification");
+        CheckOcStatus(window, "CpuOff");
         sample = Fixture();
         sample.Preset.Cpu = null;
         Call(deck, "Update", sample);
         Check(stateLabel.Text != "Firmware / Startup state", "Other unknown/custom settings must not be labeled firmware startup");
+        CheckOcStatus(window, "CpuUnknown");
     }
 
     static void Layout(FrameworkElement surface, double width, double height)
@@ -359,11 +378,13 @@ public static class DisplayTests
         Check(((PresetRequest)request.GetValue(deck)).Kind == "cpu", "CPU control shares serialization and completion handling");
         Call(deck, "CompletePreset", new PresetResult { Success = true, Message = "Verified", Actual = new PresetState { Cooling = 161, Cpu = 1, CpuReadable = true, PowerVerified = true, CanChange = true, CapturedAt = DateTime.UtcNow.ToString("o") } });
         Check((string)performance.Tag == "Current" && (string)cpuOn.Tag == "Current", "A verified OC01/Performance combination is linked");
+        CheckOcStatus(window, "CpuOC01");
         cpuTwo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(((PresetRequest)request.GetValue(deck)).Kind == "cpu" && ((PresetRequest)request.GetValue(deck)).Value == 2, "OC02 queues an independent CPU request");
         Check(!cpuTwo.IsEnabled && (string)cpuTwo.Tag == "Pending", "OC02 locks and shows pending until readback completes");
         Call(deck, "CompletePreset", new PresetResult { Success = true, Message = "Verified OC02", Actual = new PresetState { Cooling = 161, Cpu = 2, CpuReadable = true, PowerVerified = true, CanChange = true, CapturedAt = DateTime.UtcNow.ToString("o") } });
         Check((string)cpuTwo.Tag == "Current" && cpuOn.Tag == null && performance.Tag == null, "OC02 highlights independently, never as linked Performance");
+        CheckOcStatus(window, "CpuOC02");
         performance.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(((PresetRequest)request.GetValue(deck)).Kind == "preset" && ((PresetRequest)request.GetValue(deck)).Value == 161, "Main Performance remains a linked preset request after OC02");
         Call(deck, "CompletePreset", new PresetResult { Success = true, Message = "Verified", Actual = new PresetState { Cooling = 161, Cpu = 1, CpuReadable = true, PowerVerified = true, CanChange = true, CapturedAt = DateTime.UtcNow.ToString("o") } });
@@ -405,6 +426,7 @@ public static class DisplayTests
         Check(request != null && request.Kind == "cooling" && request.Value == 161 &&
             (string)p.Tag == "Pending" && !p.IsEnabled && other.All(b => !b.IsEnabled),
             "Cooling P from startup queues just cooling and locks other controls");
+        CheckOcStatus(window, "CpuFirmware");
         var result = Fixture().Preset;
         result.Cooling = 161;
         result.Cpu = null;
@@ -414,6 +436,7 @@ public static class DisplayTests
         Check((string)p.Tag == "Current" && other.All(b => b.Tag == null && !b.IsEnabled) &&
             notice.Text.Contains("Performance cooling verified") && notice.Text.Contains("OC unknown") &&
             notice.Text.Contains("Power limits unverified"), "Confirm only P when XTU is unavailable");
+        CheckOcStatus(window, "CpuUnknown");
         p.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(pending.GetValue(deck) == null, "Repeat P does not queue a redundant write");
 
@@ -448,6 +471,12 @@ public static class DisplayTests
         Call(deck, "RefreshStatus", true);
         p.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(!p.IsEnabled && pending.GetValue(deck) == null, "Clock tick disables P as soon as thermal data expires");
+        sample = Fixture();
+        sample.Preset.CanChange = false;
+        sample.Preset.Detail = "AWCC 7.0.0.0 needs a frontend compatibility check";
+        Call(deck, "Update", sample);
+        Check(p.IsEnabled && other.All(b => !b.IsEnabled) && notice.Text.Contains("AWCC 7.0.0.0") &&
+            notice.Text.Contains("Cooling P available"), "An unsupported frontend leaves only P available and explains why");
         foreach (var block in new Action<Snapshot>[]
         {
             s => s.ThermalMode.CurrentId = null,
@@ -574,6 +603,25 @@ public static class DisplayTests
         Check(cpu.Text == "— / 180 W" && gpu.Text == "146 / — W", "Missing current power and missing limits are represented independently");
     }
 
+    static void CheckOcLayout(Window window, ScrollViewer surface, string name)
+    {
+        var ocTwo = (Button)window.FindName("CpuOC02");
+        var previous = ocTwo.TransformToAncestor(surface).TransformBounds(new Rect(ocTwo.RenderSize));
+        Check(ocTwo.ActualWidth >= 62, name + " OC02 must fit the control row");
+        foreach (string id in new[] { "CpuFirmware", "CpuUnknown" })
+        {
+            var label = (Label)window.FindName(id);
+            var bounds = label.TransformToAncestor(surface).TransformBounds(new Rect(label.RenderSize));
+            var measured = new TextBlock { Text = (string)label.Content, FontFamily = label.FontFamily,
+                FontSize = label.FontSize, FontWeight = label.FontWeight };
+            measured.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Check(bounds.Left >= previous.Right && bounds.Right <= surface.ViewportWidth + 1 &&
+                Math.Abs(bounds.Top - previous.Top) < 1 && bounds.Width >= measured.DesiredSize.Width + 18,
+                name + " must fit the text and active marker for " + id + " after OC02");
+            previous = bounds;
+        }
+    }
+
     static void Render(DeckWindow deck, Window window, string directory, double scale, bool fullscreen)
     {
         var surface = (ScrollViewer)window.Content;
@@ -638,9 +686,7 @@ public static class DisplayTests
                 text.ActualWidth + 1 >= measured.DesiredSize.Width;
         }
         Check(limitsFit, name + " CPU limit references and core label must fit without clipping or overlapping the controls");
-        var ocTwo = (Button)window.FindName("CpuOC02");
-        var edge = ocTwo.TransformToAncestor(surface).Transform(new Point(ocTwo.ActualWidth, 0));
-        Check(edge.X <= surface.ActualWidth && ocTwo.ActualWidth >= 62, name + " OC02 must fit the control row");
+        CheckOcLayout(window, surface, name);
         var chart = (Canvas)window.FindName("GpuChart");
         Check(chart.ActualHeight >= 90, name + " chart is too short");
         Check(((Grid)window.FindName("HistoryPanel")).ActualHeight <= 220, name + " charts must remain compact in fullscreen");
@@ -707,8 +753,14 @@ public static class DisplayTests
 
         Check(((TextBlock)window.FindName("DownloadChartCurrent")).Text == "1.3 MB/s", "Display current download in byte-per-second units");
         Check(((TextBlock)window.FindName("UploadChartCurrent")).Text == "42.0 KB/s", "Display upload independently of download");
+        var viewport = (ScrollViewer)window.Content;
+        var limits = (WrapPanel)window.FindName("CpuLimitsStrip");
+        Layout(viewport, 1024, 620);
+        CheckOcLayout(window, viewport, "Minimum window");
+        Check(Grid.GetRow(limits) == 1 && viewport.ScrollableWidth < 1, "Narrow windows put CPU limits below the controls");
         // A smaller viewport keeps readable plots and exposes the lower row through scrolling.
         Layout((FrameworkElement)window.Content, 1536, 760);
+        Check(Grid.GetRow(limits) == 0, "CPU limits return to the same row after widening the window");
         Check(((Grid)window.FindName("HistoryPanel")).ActualHeight == ((Grid)window.FindName("NetworkHistoryPanel")).ActualHeight, "Both history rows must shrink together");
         Check(((Canvas)window.FindName("GpuChart")).ActualHeight >= 90, "Adaptive charts must retain a readable plot");
         TestModeButtons(deck, window);

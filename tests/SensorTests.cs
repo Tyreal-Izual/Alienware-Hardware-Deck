@@ -53,6 +53,10 @@ public static class SensorTests
         Check(CpuTelemetryReader.Frequency(3200, 0) == null, "Missing frequency remains unavailable");
         var catalog = ModeCatalog.Parse(@"{""profiles"":[{""name"":""UsttQuiet"",""thermal_mode"":163,""readonly"":true},{""name"":""UsttBalanced"",""thermal_mode"":160,""readonly"":true},{""name"":""UsttPerformance"",""thermal_mode"":161,""readonly"":true}]}", new[] { 160, 161, 163 });
         Check(catalog.Count == 3, "Only discovered standard presets");
+        Check(ModeCatalog.SupportsPlatform("Alienware Aurora R16", "Intel(R) Core(TM) i9-14900KF") &&
+            !ModeCatalog.SupportsPlatform("Alienware Aurora R16", "Unknown") &&
+            !ModeCatalog.SupportsPlatform("Unknown", "Intel(R) Core(TM) i9-14900KF"),
+            "The independent thermal path requires the audited hardware identity");
         Check(ModeCatalog.Parse(@"{""profiles"":[{""name"":""UsttBalanced"",""thermal_mode"":160.2,""readonly"":true}]}", new[] { 160 }).Count == 0, "Fractional preset IDs must not round into a valid mode");
         Check(ModeCatalog.Parse(@"{""profiles"":[{""name"":""UsttBalanced"",""thermal_mode"":""160"",""readonly"":true}]}", new[] { 160 }).Count == 0, "String preset IDs must not enable hardware control");
         Check(ModeCatalog.ControlArgument(163, catalog) == 0xa301, "Quiet command encoding");

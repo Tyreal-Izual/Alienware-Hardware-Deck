@@ -75,8 +75,9 @@ offset. BIOS cooling power is checked separately: Quiet/Balanced/Performance use
 170/180/253 W PL1, respectively, and 253 W PL2 on the audited machine.
 
 Selecting **Cooling P** uses only the allowlisted thermal setter. The worker checks
-the installed OEM layout and AWCC version, then verifies P through WMI independently
-of the OC identity and XTU availability. The final read reports CPU and power separately.
+the actual Windows model and CPU, the WMI method and current mode, and the matching
+read-only thermal profile. It verifies P independently of the frontend, OEM CPU
+profile and XTU availability. The final read reports CPU and power separately.
 Selecting **OC Off** while P is active uses AWCC Balanced to establish stock CPU
 settings when required, then restores P after CPU verification. The resulting PL1 is 253 W.
 Main presets still use the original full AWCC workflow.
@@ -103,10 +104,15 @@ from OC02 (45). Partial application never verifies as either profile.
 
 ## Compatibility and artifacts
 
-The frontend version and OEM CPU layout are checked before control. Missing controls,
-unsupported versions, unavailable reads, or mismatches fail instead of falling back
-to a thermal-only main preset. Administrator access is required for CPU/firmware
-readback. AWCC retains its own configured automation and network behavior.
+Main presets, Cooling Q/B and OC require the OEM CPU layout and live XTU readback.
+The frontend must identify as Alienware Command Center 6.x, starting at 6.14.105.0.
+Before any preparatory cooling write, the worker checks the owning process, one
+`PredefinedProfilesList`, unique English preset names and the target's selection
+and invoke patterns. It rechecks the item after preparation. OC02 additionally
+requires a unique Custom entry and the expected CPU editor controls. A mismatch
+stops the request. A failed frontend preflight never substitutes a thermal write.
+Administrator access is required for CPU/firmware readback. AWCC retains its own
+configured automation and network behavior.
 
 Other hardware, languages, firmware policies, game transitions, and first-use dialogs
 are outside the current acceptance scope. The implementation does not install drivers,

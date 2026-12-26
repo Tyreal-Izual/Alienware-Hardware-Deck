@@ -20,8 +20,9 @@ HardwareDeck 不需要云账号，不提供上传服务，也不会自动安装�
 
 需要 Windows 10/11 x64、.NET Framework 4.8，以及已安装的相应 AWCC／NVIDIA 驱动。
 完整预设控制已在搭载 i9-14900KF、RTX 4090 和 AWCC 6.14.105.0 的 Aurora R16 上验证。
-其他硬件或 AWCC 版本可能出现读数不可用或控制按钮禁用的情况，
-具体见[验证范围](VERIFICATION.zh-CN.md)。
+AWCC 6.15.59.0 已通过读回和前端控件检查。之后的 6.x 版本沿用相同的运行时检查。
+若前端不兼容，联动预设会受限，通过硬件与散热校验的 **Cooling P** 仍可独立使用。
+详见[验证范围](VERIFICATION.zh-CN.md)。
 
 1. 在正常 Windows 登录状态下运行 **Start-HardwareDeck.cmd**。
    首次使用会构建暂存包，并请求一次 UAC 确认来配置专用任务。
@@ -73,8 +74,8 @@ AWCC 的原生流程在后台运行。主预设可复用并最小化已有的 AW
 AWCC 的游戏或电源自动化可能覆盖手动组合。
 所有切换都要求受支持的安装环境和有效的实时散热读回。
 
-**Firmware / Startup state** 将已确认的开机参数模式与 OEM 预设分开显示，
-仅作识别，不执行调参；手动预设仍严格校验。
+**OC02** 右侧有两个只读标记。确认符合开机参数时，**Firmware / Startup** 亮绿色。
+OC 状态无法识别、读数不可用或已过期时，**Unknown** 亮琥珀色。鼠标悬停可查看原因。
 识别规则见[预设控制](PRESET-CONTROLS.zh-CN.md)。
 
 只读 CPU 上限栏展示 IccMax、优选／其余 P 核及 E 核倍率上限，保留全部已知参考值，

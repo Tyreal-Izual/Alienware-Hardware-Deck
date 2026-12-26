@@ -15,7 +15,12 @@ namespace HardwareDeck
         readonly CpuPresetReader cpuPreset = new CpuPresetReader();
         readonly AwccReader awcc;
         readonly SensorConfiguration configuration;
-        readonly string cpuName, computerModel;
+        static readonly Lazy<string> cpuName = new Lazy<string>(() => Info("Win32_Processor", "Name"));
+        static readonly Lazy<string> computerModel = new Lazy<string>(() => Info("Win32_ComputerSystem", "Model"));
+        internal static bool SupportedPlatform
+        {
+            get { return ModeCatalog.SupportsPlatform(computerModel.Value, cpuName.Value); }
+        }
         static readonly bool administrator = ReadAdministratorStatus();
         static bool ReadAdministratorStatus()
         {
@@ -35,8 +40,6 @@ namespace HardwareDeck
         {
             configuration = SensorConfiguration.Load(Path.Combine(root, "sensor-labels.json"));
             awcc = new AwccReader(configuration.Labels);
-            cpuName = Info("Win32_Processor", "Name");
-            computerModel = Info("Win32_ComputerSystem", "Model");
         }
 
         static string Info(string type, string property)
@@ -64,8 +67,8 @@ namespace HardwareDeck
             var result = new Snapshot
             {
                 SchemaVersion = 1,
-                CpuName = cpuName,
-                ComputerModel = computerModel,
+                CpuName = cpuName.Value,
+                ComputerModel = computerModel.Value,
                 Administrator = IsAdmin
             };
             system.Read(result);

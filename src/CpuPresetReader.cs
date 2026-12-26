@@ -286,7 +286,7 @@ namespace HardwareDeck
         }
 
         // Validate the installed OEM layout independently of live XTU availability.
-        internal void RequireProfiles()
+        void RequireProfiles()
         {
             if (disposed)
                 throw new ObjectDisposedException("CpuPresetReader");
@@ -299,7 +299,7 @@ namespace HardwareDeck
         void LoadProfiles()
         {
             var data = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(Path.Combine(AwccBase, @"OCControlService\OCControl.Service.Overclocking.Data\Config.json"))) as Dictionary<string, object>;
-            if (data == null || Convert.ToString(data["platform"]) != "Alienware Aurora R16" || Convert.ToString(data["processor"]) != "Intel(R) Core(TM) i9-14900KF")
+            if (data == null || !ModeCatalog.SupportsPlatform(Convert.ToString(data["platform"]), Convert.ToString(data["processor"])))
                 throw new InvalidOperationException("This CPU preset verifier supports the audited R16 / i9-14900KF configuration");
             var profiles = ((object[])data["predefined_profiles"]).Cast<Dictionary<string, object>>().ToArray();
             var stock = OemCpuProfile.Parse(profiles.Single(x => Convert.ToString(x["name"]) == "Off"));
